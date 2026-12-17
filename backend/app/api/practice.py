@@ -1,13 +1,16 @@
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, time, timezone, timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_admin_user, get_current_user
 from app.core.database import get_db
-from app.models import Contest, ContestProblem, Submission, User, Problem
+from app.models import Contest, ContestProblem, DailyChallenge, Submission, User, Problem
 from app.models.comment import Comment
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
@@ -44,17 +47,21 @@ class Schedule(BaseModel):
     start: AwareDatetime
     end: AwareDatetime
     problems: list[UUID] = Field(min_length=1, max_length=20)
+    mode: Literal["practice", "rated"] = "practice"
 
 
 @router.post("/contests", dependencies=[Depends(get_current_admin_user)], status_code=201)
 def schedule(data: Schedule, db: Session = Depends(get_db)):
     start, end = [d.astimezone(timezone.utc).replace(tzinfo=None) for d in (data.start, data.end)]
-    if start >= end or end <= utcnow() or not data.title.strip():
+    now = utcnow()
+    if start >= end or end <= now or not data.title.strip():
         raise HTTPException(422, "Choose a title and a valid time window ending in the future.")
+    if data.mode == "rated" and start <= now:
+        raise HTTPException(422, "Rated contests must be scheduled before they start.")
     count = db.query(Problem).filter(Problem.id.in_(data.problems), Problem.archived.is_(False), Problem.test_cases.any()).count()
     if count != len(data.problems):
         raise HTTPException(422, "Choose distinct problems with tests.")
-    row = Contest(title=data.title.strip(), start_time=start, end_time=end,
+    row = Contest(title=data.title.strip(), start_time=start, end_time=end, mode=data.mode,
                   problems=[ContestProblem(problem_id=p, points=100) for p in data.problems])
     db.add(row)
     db.commit()
@@ -66,7 +73,7 @@ def contests(db: Session = Depends(get_db)):
     now = utcnow()
     rows = db.query(Contest).options(selectinload(Contest.problems).joinedload(ContestProblem.problem))
     return [{"id": c.id, "title": c.title, "start": c.start_time.isoformat()+"Z",
-             "end": c.end_time.isoformat()+"Z",
+             "end": c.end_time.isoformat()+"Z", "mode": c.mode,
              "state": "Upcoming" if now < c.start_time else "Live" if now < c.end_time else "Finished",
              "problems": [{"id": p.problem_id, "title": p.problem.title, "points": p.points}
                           for p in c.problems] if now >= c.start_time else []}
@@ -74,15 +81,19 @@ def contests(db: Session = Depends(get_db)):
 
 
 def standings(contest, entries):
+    """Rank (user_id, username, problem_id, verdict, submitted_at) rows, oldest first.
+
+    Players are keyed by user ID so ratings follow the account, not the display name.
+    """
     points = {p.problem_id: p.points for p in contest.problems}
     players = {}
     solved = set()
     wrong = {}
-    for name, problem, verdict, submitted in entries:
-        key = (name, problem)
+    for uid, name, problem, verdict, submitted in entries:
+        key = (uid, problem)
         if problem not in points or key in solved:
             continue
-        player = players.setdefault(name, {"username": name, "score": 0, "penalty": 0})
+        player = players.setdefault(uid, {"user_id": uid, "username": name, "score": 0, "penalty": 0})
         if verdict != "Accepted":
             wrong[key] = wrong.get(key, 0) + 1
             continue
@@ -101,27 +112,49 @@ def leaderboard(contest_id: UUID, db: Session = Depends(get_db)):
     contest = db.get(Contest, contest_id)
     if not contest:
         raise HTTPException(404, "Contest unavailable.")
-    entries = db.query(User.username, Submission.problem_id, Submission.verdict, Submission.created_at).join(
+    entries = db.query(User.id, User.username, Submission.problem_id, Submission.verdict, Submission.created_at).join(
         Submission, Submission.user_id == User.id).filter(
         Submission.contest_id == contest_id, Submission.status == "COMPLETED",
         Submission.created_at >= contest.start_time, Submission.created_at < contest.end_time
     ).order_by(Submission.created_at, Submission.id)
-    return standings(contest, entries)
+    return [{k: v for k, v in row.items() if k != "user_id"} for row in standings(contest, entries)]
+
+
+def daily_problem(db, today):
+    """Return today's persisted challenge, assigning one on first request of the UTC day."""
+    row = db.get(DailyChallenge, today)
+    if row:
+        problem = db.get(Problem, row.problem_id)
+        if problem and not problem.archived:
+            return problem
+    available = db.query(Problem).filter(Problem.archived.is_(False), Problem.test_cases.any()).order_by(Problem.id)
+    count = available.count()
+    if not count:
+        return None
+    problem = available.offset(today.toordinal() % count).first()
+    try:
+        if row:
+            row.problem_id = problem.id
+        else:
+            db.add(DailyChallenge(day=today, problem_id=problem.id))
+        db.commit()
+    except IntegrityError:
+        # Another request assigned today's challenge first; use theirs.
+        db.rollback()
+        return db.get(Problem, db.get(DailyChallenge, today).problem_id)
+    return problem
 
 
 @router.get("/practice")
 def practice(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     today = utcnow().date()
-    available = db.query(Problem).filter(Problem.archived.is_(False), Problem.test_cases.any()).order_by(Problem.id)
-    count = available.count()
-    daily = available.offset(today.toordinal() % count).first() if count else None
-    accepted = db.query(Submission.created_at, Submission.problem_id).filter_by(user_id=user.id, verdict="Accepted")
-    days = set()
-    done = False
-    for created, pid in accepted:
-        days.add(created.date())
-        if daily and pid == daily.id and created.date() == today:
-            done = True
+    daily = daily_problem(db, today)
+    accepted = Submission.verdict == "Accepted"
+    days = {d if isinstance(d, date) else date.fromisoformat(d) for d, in db.query(
+        func.date(Submission.created_at)).filter(Submission.user_id == user.id, accepted).distinct()}
+    done = bool(daily) and db.query(Submission.id).filter(
+        Submission.user_id == user.id, Submission.problem_id == daily.id, accepted,
+        Submission.created_at >= datetime.combine(today, time.min)).first() is not None
     cursor = today if today in days else today - timedelta(days=1)
     streak = 0
     while cursor in days:
@@ -136,17 +169,17 @@ def rate_field(board, ratings):
         return
     updates = {}
     for player in board:
-        name = player["username"]
-        rating = ratings.get(name, 1200)
+        key = player["user_id"]
+        rating = ratings.get(key, 1200)
         delta = 0.0
         for opponent in board:
             if opponent is player:
                 continue
-            other = ratings.get(opponent["username"], 1200)
+            other = ratings.get(opponent["user_id"], 1200)
             expected = 1 / (1 + 10 ** ((other - rating) / 400))
             actual = 0.5 if player["rank"] == opponent["rank"] else float(player["rank"] < opponent["rank"])
             delta += actual - expected
-        updates[name] = rating + round(32 * delta / (len(board) - 1))
+        updates[key] = rating + round(32 * delta / (len(board) - 1))
     ratings.update(updates)
 
 
@@ -154,19 +187,22 @@ def rate_field(board, ratings):
 def ratings_table(db: Session = Depends(get_db)):
     from collections import defaultdict
     now = utcnow()
+    rated = (Contest.mode == "rated", Contest.end_time <= now)
     events = db.query(Contest).options(selectinload(Contest.problems)).filter(
-        Contest.end_time <= now).order_by(Contest.end_time, Contest.id)
-    entries = db.query(Submission.contest_id, User.username, Submission.problem_id,
+        *rated).order_by(Contest.end_time, Contest.id)
+    entries = db.query(Submission.contest_id, User.id, User.username, Submission.problem_id,
                        Submission.verdict, Submission.created_at).select_from(Submission).join(
         User, User.id == Submission.user_id).join(Contest, Contest.id == Submission.contest_id).filter(
-        Contest.end_time <= now, Submission.created_at >= Contest.start_time,
+        *rated, Submission.created_at >= Contest.start_time,
         Submission.created_at < Contest.end_time, Submission.status == "COMPLETED"
     ).order_by(Submission.created_at, Submission.id)
     groups = defaultdict(list)
-    for event_id, *entry in entries:
-        groups[event_id].append(entry)
+    names = {}
+    for event_id, uid, name, *entry in entries:
+        groups[event_id].append((uid, name, *entry))
+        names[uid] = name
     ratings = {}
     for event in events:
         rate_field(standings(event, groups[event.id]), ratings)
-    return [{"username": name, "rating": score} for name, score in
-            sorted(ratings.items(), key=lambda item: (-item[1], item[0]))[:100]]
+    return [{"username": names[uid], "rating": score} for uid, score in
+            sorted(ratings.items(), key=lambda item: (-item[1], names[item[0]]))[:100]]

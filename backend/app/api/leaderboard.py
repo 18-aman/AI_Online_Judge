@@ -26,14 +26,16 @@ def get_global_leaderboard(db: Session = Depends(get_db)):
         .join(Submission, User.id == Submission.user_id)
         .filter(Submission.verdict == "Accepted")
         .group_by(User.id)
-        .order_by(func.count(func.distinct(Submission.problem_id)).desc())
+        .order_by(func.count(func.distinct(Submission.problem_id)).desc(), User.username)
         .limit(100)
     )
     
     results = query.all()
     
     leaderboard = []
-    for rank, (username, solved) in enumerate(results, start=1):
+    # Equal scores share a rank (1, 1, 3), matching contest standings; username keeps display order stable.
+    for position, (username, solved) in enumerate(results, start=1):
+        rank = leaderboard[-1]["rank"] if leaderboard and leaderboard[-1]["solved"] == solved else position
         leaderboard.append({
             "rank": rank,
             "username": username,

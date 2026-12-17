@@ -1,7 +1,7 @@
 import unittest
 from datetime import timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -284,9 +284,88 @@ class PracticeTests(unittest.TestCase):
     def test_ratings(self):
         from app.api.practice import rate_field
         ratings = {}
-        rate_field([{"username":"sam", "rank":1}, {"username":"lee","rank":2}], ratings)
+        rate_field([{"user_id":"sam", "rank":1}, {"user_id":"lee","rank":2}], ratings)
         self.assertEqual(ratings, {"sam":1216,"lee":1184})
         self.assertEqual(self.client.get("/ratings").json(), [])
+
+    def finished_event(self, mode, players):
+        """A finished contest where each (user, verdict) submitted once to the shared problem."""
+        from app.models import Contest, ContestProblem
+        now = utcnow()
+        event = Contest(title=mode, mode=mode, start_time=now-timedelta(hours=2), end_time=now-timedelta(hours=1),
+                        problems=[ContestProblem(problem_id=UUID(self.pid), points=100)])
+        self.db.add(event)
+        self.db.flush()
+        for minute, (user, verdict) in enumerate(players):
+            self.db.add(Submission(problem_id=UUID(self.pid), user_id=user.id, contest_id=event.id, code="x",
+                                   language="python", status="COMPLETED", verdict=verdict,
+                                   created_at=event.start_time+timedelta(minutes=minute+1)))
+        self.db.commit()
+        return event
+
+    def test_only_rated_contests_change_ratings(self):
+        rival = User(email="rival@example.com", username="rival", password_hash="unused")
+        self.db.add(rival)
+        self.finished_event("practice", [(self.user, "Accepted"), (rival, "Wrong Answer")])
+        self.assertEqual(self.client.get("/ratings").json(), [])
+        event = self.finished_event("rated", [(rival, "Accepted"), (self.user, "Wrong Answer")])
+        self.assertEqual(self.client.get("/ratings").json(),
+                         [{"username":"rival","rating":1216}, {"username":"tester","rating":1184}])
+        # Ratings follow the account: renaming a player keeps their history.
+        rival.username = "renamed"
+        self.db.commit()
+        self.assertEqual(self.client.get("/ratings").json()[0], {"username":"renamed","rating":1216})
+        board = self.client.get(f"/contests/{event.id}/standings").json()
+        self.assertEqual([r["username"] for r in board], ["renamed", "tester"])
+        self.assertNotIn("user_id", board[0])
+
+    def test_contest_mode_rules(self):
+        now = utcnow()
+        self.user.role = UserRole.ADMIN
+        event = {"title":"Rated", "mode":"rated", "problems":[self.pid],
+                 "start":(now-timedelta(minutes=5)).isoformat()+"Z", "end":(now+timedelta(hours=1)).isoformat()+"Z"}
+        self.assertEqual(self.client.post("/contests", json=event).status_code, 422)
+        self.assertEqual(self.client.post("/contests", json=dict(event, mode="ranked")).status_code, 422)
+        event["start"] = (now+timedelta(minutes=5)).isoformat()+"Z"
+        self.assertEqual(self.client.post("/contests", json=event).status_code, 201)
+        del event["mode"]
+        self.assertEqual(self.client.post("/contests", json=event).status_code, 201)
+        self.assertEqual(sorted(c["mode"] for c in self.client.get("/contests").json()), ["practice", "rated"])
+
+    def test_daily_challenge_is_stable(self):
+        first = self.client.get("/practice").json()["daily"]["id"]
+        for n in range(5):
+            self.db.add(Problem(title=f"New {n}", description="d", difficulty="EASY",
+                                test_cases=[TestCase(input_data="0", expected_output="0")]))
+        self.db.commit()
+        self.assertEqual(self.client.get("/practice").json()["daily"]["id"], first)
+        self.db.get(Problem, UUID(first)).archived = True
+        self.db.commit()
+        replacement = self.client.get("/practice").json()["daily"]["id"]
+        self.assertNotEqual(replacement, first)
+        self.assertEqual(self.client.get("/practice").json()["daily"]["id"], replacement)
+
+    def test_streak_counts_distinct_days(self):
+        today = utcnow().replace(hour=12, minute=0)
+        for days_ago in (0, 0, 1, 3):
+            self.db.add(Submission(problem_id=UUID(self.pid), user_id=self.user.id, code="x", language="python",
+                                   status="COMPLETED", verdict="Accepted", created_at=today-timedelta(days=days_ago)))
+        self.db.commit()
+        data = self.client.get("/practice").json()
+        self.assertEqual(data["streak"], 2)
+        self.assertTrue(data["daily"]["done"])
+
+    def test_global_leaderboard_ties_share_rank(self):
+        for name, solved in (("bea", 1), ("ana", 1), ("cy", 0)):
+            user = User(email=name+"@example.com", username=name, password_hash="unused")
+            self.db.add(user)
+            self.db.flush()
+            if solved:
+                self.db.add(Submission(problem_id=UUID(self.pid), user_id=user.id, code="x", language="python",
+                                       status="COMPLETED", verdict="Accepted"))
+        self.db.commit()
+        board = self.client.get("/leaderboard/").json()
+        self.assertEqual([(r["username"], r["rank"]) for r in board], [("ana", 1), ("bea", 1)])
 
     @patch("app.api.interview.Groq")
     def test_interview(self, provider):

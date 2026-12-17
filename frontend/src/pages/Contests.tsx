@@ -4,7 +4,12 @@ import { api } from "../api";
 import { useAuth } from "../contexts/AuthContext";
 
 type Task = {id:string;title:string;points:number};
-type Event = {id:string;title:string;start:string;end:string;state:string;problems:Task[]};
+type Mode = "practice"|"rated";
+type Event = {id:string;title:string;start:string;end:string;state:string;mode:Mode;problems:Task[]};
+const RULES:Record<Mode,string> = {
+  practice:"Practice event: unrated. Results appear in the standings but never change contest ratings.",
+  rated:"Rated contest: final standings update contest ratings for every player who submitted.",
+};
 type Rank = {username:string;score:number;penalty:number;rank:number};
 
 export default function Contests(){
@@ -47,13 +52,17 @@ export default function Contests(){
         setBusy(true);setError("");
         try{
           const result=await api("/contests",{title:data.get("title"),start:new Date(String(data.get("start"))).toISOString(),
-            end:new Date(String(data.get("end"))).toISOString(),problems:data.getAll("tasks")});
+            end:new Date(String(data.get("end"))).toISOString(),problems:data.getAll("tasks"),mode:data.get("mode")});
           setBoard([]);setSelected(result.id);form.reset();
         }catch(e){setError((e as Error).message);}finally{setBusy(false);}
       }}>
         <input name="title" required maxLength={120} placeholder="Contest title"/>
         <label>Starts <input required name="start" type="datetime-local"/></label>
         <label>Ends <input required name="end" type="datetime-local"/></label>
+        <label>Mode <select name="mode" defaultValue="practice">
+          <option value="practice">Practice (unrated)</option>
+          <option value="rated">Rated (must start in the future)</option>
+        </select></label>
         <div className="max-h-48 overflow-auto">{tasks.map(t=><label className="block" key={t.id}><input name="tasks" value={t.id} type="checkbox"/> {t.title}</label>)}</div>
         <button className="primary" disabled={busy}>Schedule</button>
       </form></details>}
@@ -61,10 +70,11 @@ export default function Contests(){
       <aside>{!events.length&&<div className="event-empty">
         <h2>No upcoming contests</h2><p>Practice a problem while you wait for the next round.</p>
         <Link className="sun-button" to="/">Browse problems</Link>
-      </div>}{events.map(e=><button key={e.id} aria-pressed={e.id===selected} className="w-full mb-2 justify-between" onClick={()=>{setBoard([]);setSelected(e.id);}}>
-        {e.title}<small>{e.state}</small></button>)}</aside>
+      </div>}{events.map(e=><button key={e.id} aria-pressed={e.id===selected} className="w-full mb-2 justify-between" onClick={()=>{if(e.id!==selected){setBoard([]);setSelected(e.id);}}}>
+        {e.title}<small>{e.state} · {e.mode==="rated"?"Rated":"Practice"}</small></button>)}</aside>
       {active&&<section className="md:col-span-2">
-        <h2>{active.title}</h2>
+        <h2>{active.title} <small className={active.mode==="rated"?"text-amber-300":"text-slate-400"}>{active.mode==="rated"?"Rated":"Practice · unrated"}</small></h2>
+        <p className="text-sm text-slate-400">{RULES[active.mode]}</p>
         <p>{new Date(active.start).toLocaleString()} – {new Date(active.end).toLocaleString()}</p>
         {remaining>0&&<p className="text-emerald-300">{active.state==="Upcoming"?"Starts in ":"Remaining "}{Math.floor(remaining/3600)}h {Math.floor(remaining/60)%60}m {remaining%60}s</p>}
         {active.problems.map(t=><Link className="block text-cyan-300 my-3" key={t.id} to={"/problems/"+t.id+(active.state==="Live"?"?contest="+active.id:"")}>{t.title} · {t.points} pts →</Link>)}
