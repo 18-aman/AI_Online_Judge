@@ -462,6 +462,42 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()["ready"]), (200, True))
         self.assertEqual(self.client.get("/health").status_code, 200)
 
+    def test_similarity_reports_are_admin_only_leads(self):
+        from test_similarity import TWO_SUM, TWO_SUM_DISGUISED, TWO_SUM_BRUTE
+        from app.models import SimilarityReport, SimilarityReview
+        a, b, c, d = self.players("ana", "bo", "cy", "di")
+        event = self.finished_event("practice", [(a, "Accepted"), (b, "Accepted"), (c, "Accepted"), (d, "Accepted")])
+        other = self.finished_event("practice", [(a, "Accepted")], hours_ago=3)
+        rows = {s.user_id: s for s in self.db.query(Submission).filter_by(contest_id=event.id)}
+        rows[a.id].code, rows[b.id].code, rows[c.id].code = TWO_SUM, TWO_SUM_DISGUISED, TWO_SUM_BRUTE
+        rows[d.id].code, rows[d.id].language = TWO_SUM, "ruby"  # other languages are never compared
+        self.db.query(Submission).filter_by(contest_id=other.id).update({"code": TWO_SUM})
+        self.db.commit()
+        url = f"/admin/contests/{event.id}/similarity"
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        run = self.client.post(url).json()
+        self.assertEqual((run["groups"], run["new_reports"]), (2, 1))
+        self.assertEqual(self.client.post(url).json()["new_reports"], 0)  # rerun keeps one report per pair
+        report, = self.client.get(url).json()
+        self.assertEqual(sorted(report["players"]), ["ana", "bo"])
+        self.assertIn("Heuristic lead only", report["explanation"])
+        self.assertNotIn("code", report)
+        detail = self.client.get(f"/admin/similarity/{report['id']}").json()
+        self.assertEqual(sorted(detail["code"]), sorted([TWO_SUM, TWO_SUM_DISGUISED]))
+        review = self.client.post(f"/admin/similarity/{report['id']}/review", json={"action": "dismissed", "note": "Standard idiom"})
+        self.assertEqual(review.json()["status"], "dismissed")
+        self.assertEqual([r.action for r in self.db.query(SimilarityReview).order_by(SimilarityReview.created_at)],
+                         ["viewed", "dismissed"])
+        # Leads never touch grading, and players cannot see them.
+        self.assertEqual(self.db.query(Submission).filter_by(verdict="Accepted").count(), 5)
+        self.user.role = UserRole.USER
+        self.db.commit()
+        self.assertEqual(self.client.get(f"/admin/similarity/{report['id']}").status_code, 403)
+        self.assertEqual(self.db.query(SimilarityReport).count(), 1)
+
     def test_contest_mode_rules(self):
         now = utcnow()
         self.user.role = UserRole.ADMIN

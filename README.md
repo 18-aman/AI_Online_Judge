@@ -147,6 +147,10 @@ Results move through Upcoming → Live → Awaiting results → Final. The dispa
 
 To correct a finalized contest after fixing a bad test: on the contest page open *Results administration*, choose **Rejudge all** (non-scoring), wait for the rejudges to finish, then **Apply rejudged verdicts** with a reason. The correction recomputes that contest and replays the ratings of every later rated contest in one transaction. Official submission verdicts never change, and each correction keeps its before/after results in the audit log.
 
+### Similarity review (admins)
+
+After a contest ends, *Results administration › Find similar submissions* compares each player's latest submission with others for the same problem revision and language. It never compares across contests, problems or languages. The method (`winnow-jaccard-v1`) ignores comments, formatting and variable names, discards the language starter template and skips programs under 40 tokens; pairs scoring 60 % or more become reports. A report is a lead for human review, not proof: standard algorithms and short tasks can match legitimately. Reports never change verdicts, scores or ratings, are visible only to admins, reference submissions rather than copying source, and log every view, dismissal and follow-up. Any enforcement is a separate manual decision. Fixtures for expected matches and non-matches live in `backend/test_similarity.py`.
+
 ### Live monitoring
 
 Sign in as an administrator and open **Admin → Performance**. The page polls `GET /admin/performance` every five seconds while visible. The local deployment reports one worker process and its execution threads. A missing worker heartbeat for 15 seconds or dispatcher heartbeat for 35 seconds marks that service offline. Redis outages leave database submission counts visible.

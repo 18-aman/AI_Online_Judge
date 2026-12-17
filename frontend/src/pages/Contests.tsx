@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../contexts/AuthContext";
+import Similarity from "./Similarity";
 
 type Task = {id:string;title:string;points:number};
 type Mode = "practice"|"rated";
@@ -113,6 +114,7 @@ export default function Contests(){
           </div>
           <p className="text-sm text-slate-400">Corrections recompute these results from the latest finished rejudges and replay later rated contests. Each one is recorded below.</p>
           {audit.map(a=><p key={a.id} className="text-sm"><strong>{a.action}</strong> · {a.admin??"system"} · {new Date(a.created_at+"Z").toLocaleString()}<br/>{a.reason}</p>)}
+        <Similarity contest={active.id}/>
         </details>}
       </section>}
     </div>

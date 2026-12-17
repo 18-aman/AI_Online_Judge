@@ -122,3 +122,113 @@ def retry_failed(sid: uuid.UUID, db: Session = Depends(get_db)):
         raise HTTPException(409, "Only submissions that failed to grade can be retried.")
     db.commit()
     return {"id": sid, "status": "PENDING"}
+
+
+EXPLANATION = ("Heuristic lead only. The score is the share of normalized token fingerprints two "
+               "submissions have in common, after removing the language starter template. Short "
+               "tasks, standard algorithms and shared templates can score highly without any copying. "
+               "Review the code and context before any separate, manual action.")
+
+
+@router.post("/contests/{contest_id}/similarity")
+def analyze_similarity(contest_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Compare each player's latest submission within the same problem revision and language.
+
+    Bounded per group; rerunning keeps existing reports and their review state.
+    """
+    from app.services import similarity
+    from app.models import SimilarityReport
+    contest = db.get(Contest, contest_id)
+    if not contest or utcnow() < contest.end_time:
+        raise HTTPException(409, "Analyze a contest after it ends.")
+    latest = {}
+    for sub in db.query(Submission).filter(Submission.contest_id == contest_id, Submission.user_id.isnot(None)
+                                           ).order_by(Submission.created_at, Submission.id):
+        latest[(sub.problem_id, sub.revision_id, sub.language, sub.user_id)] = sub
+    groups = {}
+    for (pid, rid, lang, _), sub in latest.items():
+        groups.setdefault((pid, rid, lang), {})[sub.id] = sub.code
+    existing = {(a, b) for a, b in db.query(SimilarityReport.submission_a, SimilarityReport.submission_b).filter_by(
+        contest_id=contest_id, algorithm=similarity.ALGORITHM)}
+    created = compared = 0
+    for (pid, rid, lang), group in groups.items():
+        try:
+            found = similarity.candidates(group, lang)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        compared += len(group) * (len(group) - 1) // 2
+        for a, b, value, common in found:
+            if (a, b) in existing:
+                continue
+            db.add(SimilarityReport(contest_id=contest_id, problem_id=pid, revision_id=rid, language=lang,
+                                    submission_a=a, submission_b=b, score=value, shared=common,
+                                    algorithm=similarity.ALGORITHM, config=similarity.CONFIG))
+            created += 1
+    db.commit()
+    return {"groups": len(groups), "pairs_compared": compared, "new_reports": created,
+            "algorithm": similarity.ALGORITHM, "config": similarity.CONFIG}
+
+
+def _report_rows(db, *filters):
+    from sqlalchemy.orm import aliased
+    from app.models import Problem, SimilarityReport
+    ua, ub, sa_, sb = aliased(User), aliased(User), aliased(Submission), aliased(Submission)
+    return db.query(SimilarityReport, Problem.title, ua.username, ub.username).join(
+        Problem, Problem.id == SimilarityReport.problem_id).join(
+        sa_, sa_.id == SimilarityReport.submission_a).join(ua, ua.id == sa_.user_id).join(
+        sb, sb.id == SimilarityReport.submission_b).join(ub, ub.id == sb.user_id).filter(*filters)
+
+
+def _describe(report, title, user_a, user_b):
+    return {"id": report.id, "problem": title, "language": report.language, "score": report.score,
+            "shared_fingerprints": report.shared, "players": [user_a, user_b], "status": report.status,
+            "algorithm": report.algorithm, "config": report.config, "created_at": report.created_at,
+            "scope": "Same contest, problem revision and language; latest submission per player.",
+            "explanation": EXPLANATION}
+
+
+@router.get("/contests/{contest_id}/similarity")
+def similarity_reports(contest_id: uuid.UUID, db: Session = Depends(get_db)):
+    from app.models import SimilarityReport
+    rows = _report_rows(db, SimilarityReport.contest_id == contest_id).order_by(
+        SimilarityReport.score.desc()).limit(200)
+    return [_describe(*row) for row in rows]
+
+
+@router.get("/similarity/{report_id}")
+def similarity_detail(report_id: uuid.UUID, db: Session = Depends(get_db),
+                      admin: User = Depends(get_current_admin_user)):
+    """Both sources for side-by-side review. Every view is logged."""
+    from app.models import SimilarityReport, SimilarityReview
+    row = _report_rows(db, SimilarityReport.id == report_id).first()
+    if not row:
+        raise HTTPException(404, "Report unavailable.")
+    report = row[0]
+    db.add(SimilarityReview(report_id=report.id, admin_id=admin.id, action="viewed", note=""))
+    db.commit()
+    codes = dict(db.query(Submission.id, Submission.code).filter(
+        Submission.id.in_([report.submission_a, report.submission_b])))
+    history = db.query(SimilarityReview.action, SimilarityReview.note, SimilarityReview.created_at,
+                       User.username.label("admin")).outerjoin(User, User.id == SimilarityReview.admin_id).filter(
+        SimilarityReview.report_id == report.id).order_by(SimilarityReview.created_at.desc()).limit(50)
+    return {**_describe(*row), "code": [codes.get(report.submission_a), codes.get(report.submission_b)],
+            "reviews": [dict(r._mapping) for r in history]}
+
+
+class Review(BaseModel):
+    action: Literal["dismissed", "follow-up", "open"]
+    note: str = Field("", max_length=2000)
+
+
+@router.post("/similarity/{report_id}/review")
+def review_similarity(report_id: uuid.UUID, request: Review, db: Session = Depends(get_db),
+                      admin: User = Depends(get_current_admin_user)):
+    """Record a reviewer's decision. This is not an enforcement action and changes no results."""
+    from app.models import SimilarityReport, SimilarityReview
+    report = db.get(SimilarityReport, report_id)
+    if not report:
+        raise HTTPException(404, "Report unavailable.")
+    report.status = request.action
+    db.add(SimilarityReview(report_id=report.id, admin_id=admin.id, action=request.action, note=request.note.strip()))
+    db.commit()
+    return {"id": report.id, "status": report.status}

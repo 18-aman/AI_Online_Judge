@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import CheckConstraint, Column, String, Date, DateTime, ForeignKey, Index, Integer, JSON, Text
+from sqlalchemy import CheckConstraint, Column, String, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -76,4 +76,41 @@ class ContestAudit(Base):
     action = Column(String(32), nullable=False)
     reason = Column(Text, nullable=False)
     changes = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SimilarityReport(Base):
+    """An admin-only lead that two contest submissions look alike. Never a moderation decision."""
+    __tablename__ = "similarity_reports"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    contest_id = Column(UUID(as_uuid=True), ForeignKey("contests.id", ondelete="CASCADE"), nullable=False)
+    problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), nullable=False)
+    revision_id = Column(UUID(as_uuid=True), ForeignKey("problem_revisions.id"))
+    language = Column(String, nullable=False)
+    # References, not copies: source stays in submissions and follows its retention.
+    submission_a = Column(UUID(as_uuid=True), ForeignKey("submissions.id", ondelete="CASCADE"), nullable=False)
+    submission_b = Column(UUID(as_uuid=True), ForeignKey("submissions.id", ondelete="CASCADE"), nullable=False)
+    score = Column(Float, nullable=False)
+    shared = Column(Integer, nullable=False)
+    algorithm = Column(String(32), nullable=False)
+    config = Column(JSON, nullable=False)
+    status = Column(String(16), nullable=False, default="open", server_default="open")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (
+        Index("ix_similarity_pair", "contest_id", "submission_a", "submission_b", "algorithm", unique=True),
+        CheckConstraint("status IN ('open', 'dismissed', 'follow-up')", name="ck_similarity_status"),
+    )
+
+
+class SimilarityReview(Base):
+    """Who viewed, dismissed or flagged a report, and when."""
+    __tablename__ = "similarity_reviews"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    report_id = Column(UUID(as_uuid=True), ForeignKey("similarity_reports.id", ondelete="CASCADE"),
+                       nullable=False, index=True)
+    admin_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    action = Column(String(16), nullable=False)
+    note = Column(Text, nullable=False, default="", server_default="")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
