@@ -10,7 +10,8 @@ export default function Login() {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => new URLSearchParams(window.location.search).has('expired')
+    ? 'Your session expired. Please sign in again.' : '');
   const [success, setSuccess] = useState('');
   const { login } = useAuth();
   const navigate = useNavigate();

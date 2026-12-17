@@ -133,6 +133,20 @@ python -m unittest -v
 
 The runner requires a local Docker daemon with access to the temporary directory. Each test runs separately. Compilation uses a 20-second, 512 MiB budget. Each output stream is limited to 64 KiB. Checker modules must define `check(input_data, user_output)` returning a boolean. Keep execution hosts isolated from sensitive workloads. This local configuration still needs deployment-level quotas and monitoring before public use.
 
+### Browser tests
+
+Playwright drives Chromium through the main flows: sign-in, running examples, submitting right and wrong answers, drafts surviving a reload, a practice contest from entry to final standings, a rated contest hiding its problem and turning off assistance, an expired session returning to sign-in, and admin-only access. The tests start `backend/e2e_stack.py`, which uses its own disposable PostgreSQL and Redis containers (label `online-judge-e2e`), a worker and the built site on port 18182, so they never touch your database. Docker images `postgres:15`, `redis:7` and `python:3.13-slim` must be available.
+
+```powershell
+Set-Location frontend
+npx playwright install chromium      # once
+npm run build:e2e
+$env:E2E_PYTHON = "venv\Scripts\python.exe"   # relative to backend/
+npm run e2e
+```
+
+CI runs the same suite in the `browser` job and uploads the Playwright report when a test fails.
+
 ## Practice workspace and contests
 
 Apply migrations with `python -m alembic upgrade head` in the backend directory before restarting the API and worker. Both Run and Submit need Redis and a Celery worker. Run evaluates public samples or one custom standard input and keeps the result in Redis for ten minutes. Custom input has no official answer and reports Executed on success. Submit evaluates the complete suite and records history.
