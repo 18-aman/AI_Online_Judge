@@ -15,8 +15,12 @@ class Settings(BaseSettings):
     def DATABASE_URL(self) -> str:
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
     
+    HARDENED: bool = False
+    RATE_LIMITS: bool = False
+    REDIS_URL: str = "redis://localhost:6379/0"
+
     # Security
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "generate-a-strong-random-key-for-production")
+    SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7 # 7 days
     

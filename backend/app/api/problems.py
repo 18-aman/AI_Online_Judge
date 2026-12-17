@@ -1,51 +1,45 @@
 import uuid
+import logging
+from datetime import timedelta
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from app.languages import Language
+from app.services.ai_mentor import get_code_debug, get_code_explanation
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session, selectinload
+from app.services.catalog import Filters, catalog_query, page_rows, search_page, overview
 from app.core.database import get_db
 from app.models.problem import Problem, TestCase
-from app.models.submission import Submission
+from app.models.submission import Submission, ProblemRevision
+from app.services.revisions import capture
 from app.models.user import User
 from app.schemas.problem import ProblemResponse, ProblemDetailResponse, TestCaseResponse
 from app.api.deps import get_current_user
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_user)])
 
 @router.get("/", response_model=List[ProblemResponse])
-def get_problems(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    problems = db.query(Problem).offset(skip).limit(limit).all()
-    
-    # Check submissions for the current user
-    user_submissions = db.query(
-        Submission.problem_id, 
-        Submission.verdict
-    ).filter(Submission.user_id == current_user.id).all()
-    
-    # Map to find best status per problem
-    status_map = {}
-    for sub in user_submissions:
-        pid = sub.problem_id
-        # If already marked SOLVED, keep it.
-        if status_map.get(pid) == "SOLVED":
-            continue
-        if sub.verdict == "Accepted":
-            status_map[pid] = "SOLVED"
-        else:
-            status_map[pid] = "ATTEMPTED"
-            
-    # Attach to problem responses
-    response = []
-    for p in problems:
-        p_dict = ProblemResponse.model_validate(p).model_dump()
-        p_dict['user_status'] = status_map.get(p.id, "TODO")
-        response.append(p_dict)
-        
-    return response
+def get_problems(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    query, _ = catalog_query(db, current_user.id)
+    return [ProblemResponse.model_validate(p).model_copy(update={"user_status": status})
+            for p, status in page_rows(query, skip, limit, compact=False)]
+
+
+@router.post("/catalog")
+def catalog(filters: Filters, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return search_page(db, user.id, filters)
+
+
+@router.get("/catalog/overview")
+def catalog_stats(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return overview(db, user.id)
+
 
 @router.get("/{problem_id}", response_model=ProblemDetailResponse)
 def get_problem(problem_id: uuid.UUID, db: Session = Depends(get_db)):
-    problem = db.query(Problem).filter(Problem.id == problem_id).first()
+    problem = db.query(Problem).options(
+        selectinload(Problem.test_cases.and_(TestCase.is_hidden.is_(False))),
+        selectinload(Problem.topics)).filter(Problem.id == problem_id, Problem.archived.is_(False)).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
         
@@ -55,53 +49,89 @@ def get_problem(problem_id: uuid.UUID, db: Session = Depends(get_db)):
     return response_data
 
 class SubmitCodeRequest(BaseModel):
-    code: str
-    language: str
+    contest_id: uuid.UUID | None = None
+    hint_level: int = Field(1, ge=1, le=3)
+    code: str = Field(min_length=1, max_length=100_000)
+    language: Language
 
 @router.post("/{problem_id}/submit")
 def submit_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    problem = db.query(Problem).filter(Problem.id == problem_id).first()
+    problem = db.query(Problem).filter_by(id=problem_id, archived=False).with_for_update().first()
     if not problem:
-        raise HTTPException(status_code=404, detail="Problem not found")
-        
+        raise HTTPException(404, "Problem unavailable.")
+    from datetime import datetime, timezone
+    from app.models.contest import Contest, ContestProblem
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if request.contest_id:
+        contest = db.get(Contest, request.contest_id)
+        if not contest or not (contest.start_time <= now < contest.end_time):
+            raise HTTPException(409, "Contest is not active.")
+        if not db.get(ContestProblem, (contest.id, problem_id)):
+            raise HTTPException(409, "Problem is outside this contest.")
     submission = Submission(
+        revision_id=capture(db, problem_id),
+        contest_id=request.contest_id, created_at=now,
         id=uuid.uuid4(),
         problem_id=problem_id,
         user_id=current_user.id,
         code=request.code,
         language=request.language,
+        next_dispatch_at=now + timedelta(minutes=2),
         status="PENDING"
     )
     db.add(submission)
+    sid = submission.id
     db.commit()
-    
-    # Trigger Celery worker
     from app.worker import execute_submission
-    execute_submission.delay(str(submission.id))
-    
-    return {"submission_id": str(submission.id), "status": "PENDING"}
+    try:
+        execute_submission.delay(str(sid))
+    except Exception:
+        logging.warning("Initial dispatch failed for %s, queued for recovery", sid)
+        db.query(Submission).filter_by(id=sid, status="PENDING").update({"next_dispatch_at": now})
+        db.commit()
+    return {"submission_id": str(sid), "status": "PENDING"}
 
 @router.get("/submissions/{submission_id}")
 def get_submission_status(submission_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    sub = db.query(Submission).filter(Submission.id == submission_id).first()
+    sub = db.query(Submission).with_entities(Submission.id, Submission.user_id, Submission.problem_id,
+        Submission.status, Submission.verdict, Submission.results, Submission.revision_id).filter(Submission.id == submission_id).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
     if sub.user_id != current_user.id and current_user.role.value != "ADMIN":
         raise HTTPException(status_code=403, detail="Not authorized to view this submission")
     
+    results = sub.results or []
+    if current_user.role.value != "ADMIN" and results:
+        public_ids = {str(tid) for tid, in db.query(TestCase.id).filter_by(
+            problem_id=sub.problem_id, is_hidden=False)}
+        if sub.revision_id:
+            original = db.query(ProblemRevision.public_ids).filter_by(id=sub.revision_id).scalar()
+            public_ids.intersection_update(original or [])
+        results = visible_results(results, public_ids)
     return {
         "id": sub.id,
         "status": sub.status,
         "verdict": sub.verdict,
-        "results": sub.results
+        "results": results
     }
 
-class AIActionRequest(BaseModel):
-    code: str
-    language: str
+def visible_results(results, public_ids):
+    # Older submissions have no visibility marker. Treat missing/deleted IDs as private.
+    safe = []
+    for row in results:
+        if row.get("id") in public_ids:
+            safe.append(row)
+        elif "id" not in row and row.get("status") == "Compilation Error":
+            safe.append({"status": row["status"], "error": row.get("error")})
+        else:
+            metrics = {k: row[k] for k in ("runtime_ms", "memory_kb") if k in row}
+            safe.append({"status": row["status"], "hidden": True, **metrics})
+    return safe
+
+
 
 @router.post("/{problem_id}/review")
-def review_code(problem_id: uuid.UUID, request: AIActionRequest, db: Session = Depends(get_db)):
+def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -111,7 +141,7 @@ def review_code(problem_id: uuid.UUID, request: AIActionRequest, db: Session = D
     return {"review": review}
 
 @router.post("/{problem_id}/complexity")
-def analyze_complexity(problem_id: uuid.UUID, request: AIActionRequest, db: Session = Depends(get_db)):
+def analyze_complexity(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -127,43 +157,73 @@ def ask_mentor(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = 
         raise HTTPException(status_code=404, detail="Problem not found")
         
     from app.services.ai_mentor import get_mentor_hint
-    hint = get_mentor_hint(problem.title, problem.description, request.code, request.language)
+    hint = get_mentor_hint(problem.title, problem.description, request.code, request.language, request.hint_level)
     return {"hint": hint}
 
-@router.post("/{problem_id}/run")
-def run_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
-    problem = db.query(Problem).filter(Problem.id == problem_id).first()
-    if not problem:
-        raise HTTPException(status_code=404, detail="Problem not found")
-        
-    public_test_cases = [tc for tc in problem.test_cases if not tc.is_hidden]
-    from app.services.judge import run_code_in_docker
-    
-    # We serialize testcases to dicts because execute_code expects it
-    
-    
-    results = run_code_in_docker(
-        code=request.code,
-        language=request.language,
-        test_cases=public_test_cases,
-        time_limit=problem.time_limit,
-        custom_checker_code=problem.checker_code,
-        signature_schema=problem.signature_schema
-    )
-    
-    return results
+class RunRequest(SubmitCodeRequest):
+    custom_input: str | None = Field(None, max_length=50000)
 
 
+@router.post("/{problem_id}/run", status_code=202)
+def run_code(problem_id: uuid.UUID, request: RunRequest, db: Session = Depends(get_db),
+             user: User = Depends(get_current_user)):
+    from app.worker import execute_preview
+    problem = db.get(Problem, problem_id)
+    if not problem or problem.archived:
+        raise HTTPException(404, "Problem unavailable.")
+    if request.custom_input is None and not db.query(TestCase.id).filter_by(problem_id=problem_id, is_hidden=False).first():
+        raise HTTPException(409, "No examples available. Try custom input.")
+    if request.custom_input is not None and problem.signature_schema:
+        from app.services.contract import arguments
+        try:
+            arguments(problem.signature_schema, request.custom_input)
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(422, "Input does not match the function signature.") from exc
+    # Namespace the result key by authenticated owner. Preview jobs never affect scores.
+    nonce = uuid.uuid4()
+    try:
+        execute_preview.apply_async(args=[str(problem_id), request.language, request.code, request.custom_input, str(user.id)],
+                                    task_id=str(uuid.uuid5(user.id, str(nonce))), expires=180)
+    except Exception as exc:
+        raise HTTPException(503, "Preview queue unavailable.") from exc
+    return {"run_id": nonce}
 
 
+@router.get("/runs/{nonce}")
+def preview_status(nonce: uuid.UUID, user: User = Depends(get_current_user)):
+    from app.worker import execute_preview
+    job = execute_preview.AsyncResult(str(uuid.uuid5(user.id, str(nonce))))
+    if not job.ready():
+        return {"status": "PENDING"}
+    if not job.successful():
+        raise HTTPException(503, "Preview failed. Please try again.")
+    return job.result
+
+
+@router.get("/{problem_id}/history")
+def history(problem_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.query(Submission.id, Submission.language, Submission.verdict, Submission.status,
+                    Submission.created_at, ProblemRevision.number.label("version")).outerjoin(
+                        ProblemRevision, Submission.revision_id == ProblemRevision.id).filter(
+                        Submission.user_id == user.id, Submission.problem_id == problem_id).order_by(
+                        Submission.created_at.desc()).limit(30)
+    return [dict(row._mapping) for row in rows]
+
+
+@router.get("/submissions/{submission_id}/source")
+def source(submission_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = db.query(Submission).filter_by(id=submission_id, user_id=user.id).first()
+    if not row:
+        raise HTTPException(404, "Submission unavailable.")
+    return {"code": row.code, "language": row.language}
 
 
 @router.post("/{problem_id}/explain")
-def explain_code(problem_id: uuid.UUID, request: AIActionRequest, db: Session = Depends(get_db)):
+def explain_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
     explanation = get_code_explanation(request.code, request.language)
     return {"message": explanation}
 
 @router.post("/{problem_id}/debug")
-def debug_code(problem_id: uuid.UUID, request: AIActionRequest, db: Session = Depends(get_db)):
+def debug_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
     debug_info = get_code_debug(request.code, request.language)
     return {"message": debug_info}

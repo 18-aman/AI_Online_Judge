@@ -2,6 +2,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from app.core.database import get_db
 from app.core.security import verify_password, create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES
 from app.models.user import User
@@ -23,13 +24,20 @@ def login_access_token(db: Session = Depends(get_db), form_data: OAuth2PasswordR
     )
     return {"access_token": access_token, "token_type": "bearer", "role": user.role.value}
 
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, field_validator
 import uuid
 
 class UserCreate(BaseModel):
-    email: str
-    username: str
-    password: str
+    email: EmailStr
+    username: str = Field(min_length=2, max_length=50, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def validate_size(cls, value):
+        if len(value.encode()) > 72:
+            raise ValueError("Password must fit in 72 UTF-8 bytes")
+        return value
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
@@ -49,5 +57,9 @@ def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
         role=UserRole.USER
     )
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Email or username already registered") from exc
     return {"message": "User registered successfully"}

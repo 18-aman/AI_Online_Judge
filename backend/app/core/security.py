@@ -3,11 +3,22 @@ from typing import Optional
 from jose import JWTError, jwt
 import bcrypt
 
-SECRET_KEY = "generate-a-strong-random-key-for-production"  # Should match settings
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
+from app.core.config import settings
+import secrets
+import logging
+
+SECRET_KEY = settings.SECRET_KEY
+if settings.HARDENED and (len(SECRET_KEY) < 32 or SECRET_KEY == "generate-a-strong-random-key-for-production"):
+    raise RuntimeError("Set a unique SECRET_KEY with at least 32 characters")
+if SECRET_KEY in ("", "your_secret_key_here", "generate-a-strong-random-key-for-production"):
+    logging.warning("Using an ephemeral JWT key. Configure SECRET_KEY for persistent sessions.")
+    SECRET_KEY = secrets.token_urlsafe(48)
+ALGORITHM = settings.ALGORITHM
+ACCESS_TOKEN_EXPIRE_MINUTES = settings.ACCESS_TOKEN_EXPIRE_MINUTES
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
+    if len(plain_password.encode()) > 72:
+        return False
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
 def get_password_hash(password: str) -> str:

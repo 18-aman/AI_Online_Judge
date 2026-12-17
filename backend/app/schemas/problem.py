@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from app.models.problem import Difficulty
 
 # --- Topic Schemas ---
@@ -14,8 +14,7 @@ class TopicCreate(TopicBase):
 class TopicResponse(TopicBase):
     id: uuid.UUID
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # --- TestCase Schemas ---
 class TestCaseBase(BaseModel):
@@ -30,8 +29,7 @@ class TestCaseResponse(TestCaseBase):
     id: uuid.UUID
     problem_id: uuid.UUID
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # --- Problem Schemas ---
 class ProblemBase(BaseModel):
@@ -59,12 +57,10 @@ class ProblemResponse(ProblemBase):
     created_at: datetime
     topics: List[TopicResponse] = []
     has_custom_checker: bool = False
-    checker_code: Optional[str] = None
     user_status: Optional[str] = "TODO"
     signature_schema: Optional[Dict[str, Any]] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ProblemDetailResponse(ProblemResponse):
     test_cases: List[TestCaseResponse] = []

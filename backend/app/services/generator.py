@@ -1,251 +1,141 @@
+from pathlib import Path
+from app.services.contract import validate_signature
+
+from app.languages import LANGUAGES
+
 TYPE_TRANSLATOR = {
-    'integer': {'cpp': 'int', 'java': 'int', 'python': 'int'},
-    'string': {'cpp': 'string', 'java': 'String', 'python': 'str'},
-    'boolean': {'cpp': 'bool', 'java': 'boolean', 'python': 'bool'},
-    'list<integer>': {'cpp': 'vector<int>', 'java': 'int[]', 'python': 'List[int]'},
-    'list<string>': {'cpp': 'vector<string>', 'java': 'String[]', 'python': 'List[str]'},
+    kind: {lang: runtime["types"][kind] for lang, runtime in LANGUAGES.items()}
+    for kind in LANGUAGES["python"]["types"]
 }
 
-def generate_boilerplate(schema: dict, language: str) -> str:
-    if not schema:
-        # Fallback to empty class if no schema
-        if language == 'cpp':
-            return 'class Solution {\npublic:\n    // TODO: Write your code here\n};'
-        elif language == 'java':
-            return 'class Solution {\n    // TODO: Write your code here\n}'
-        else:
-            return 'class Solution:\n    # TODO: Write your code here\n    pass'
-            
-    func_name = schema.get('function_name', 'solve')
-    ret_type = schema.get('return_type', 'integer')
-    params = schema.get('parameters', [])
-    
-    # Translate return type
-    t_ret = TYPE_TRANSLATOR.get(ret_type, {}).get(language, 'void')
-    
-    # Translate parameters
-    t_params = []
-    for p in params:
-        p_name = p.get('name', 'arg')
-        p_type = TYPE_TRANSLATOR.get(p.get('type'), {}).get(language, 'int')
-        
-        if language == 'cpp':
-            if p.get('type', '').startswith('list') or p.get('type') == 'string':
-                t_params.append(f"{p_type}& {p_name}")
-            else:
-                t_params.append(f"{p_type} {p_name}")
-        elif language == 'java':
-            t_params.append(f"{p_type} {p_name}")
-        elif language == 'python':
-            t_params.append(f"{p_name}: {p_type}")
-            
-    # Build signature
-    if language == 'cpp':
-        sig = f"{t_ret} {func_name}({', '.join(t_params)})"
-        return f"#include <vector>\n#include <string>\nusing namespace std;\n\nclass Solution {{\npublic:\n    {sig} {{\n        \n    }}\n}};"
-    elif language == 'java':
-        sig = f"public {t_ret} {func_name}({', '.join(t_params)})"
-        return f"import java.util.*;\n\nclass Solution {{\n    {sig} {{\n        \n    }}\n}}"
-    else: # Python
-        sig = f"def {func_name}(self, {', '.join(t_params)}) -> {t_ret}:"
-        return f"from typing import List\n\nclass Solution:\n    {sig}\n        pass"
 
-def generate_executable_wrapper(schema: dict, language: str, user_code: str) -> str:
-    # This generates the full code string sent to Docker
+def generate_boilerplate(schema, language):
+    runtime = LANGUAGES[language]
+    if not schema:
+        return runtime["standalone"]
+    validate_signature(schema)
+    params = ["self"] if language == "python" else []
+    for param in schema.get("parameters", []):
+        kind = param["type"]
+        ref = "&" if kind in ("list<integer>", "list<string>", "string") else ""
+        # Insert PHP's dollar-prefixed identifiers after expanding type tokens.
+        template = runtime["parameter"].replace("$typeName", "{identifier}")
+        params.append(template.replace("$type", runtime["types"][kind]).replace("$ref", ref)
+                      .replace("{identifier}", param["name"]))
+    args = ", ".join(params) or ("void" if language == "c" else "")
+    return (runtime["starter"].replace("$name", schema["function_name"])
+            .replace("$return", runtime["types"][schema["return_type"]]).replace("$params", args))
+
+
+ADAPTERS = Path(__file__).parent
+READERS = {
+    "kotlin": {"integer": "OjReader.number()", "boolean": "OjReader.number() != 0",
+               "string": "OjReader.text()", "list<integer>": "IntArray(OjReader.number()) { OjReader.number() }",
+               "list<string>": "Array(OjReader.number()) { OjReader.text() }"},
+    "rust": {"integer": "input.number()", "boolean": "input.number() != 0", "string": "input.text()",
+             "list<integer>": "input.numbers()", "list<string>": "input.strings()"},
+    "c": {"integer": "oj_number()", "boolean": "oj_number()!=0", "string": "oj_string()",
+          "list<integer>": "oj_ints()", "list<string>": "oj_strings()"},
+    "cpp": {"integer": "oj::number()", "boolean": "bool(oj::number())", "string": "oj::text()",
+            "list<integer>": "oj::arrayOf(oj::number)", "list<string>": "oj::arrayOf(oj::text)"},
+    "java": {"integer": "number()", "boolean": "number()!=0", "string": "text()",
+             "list<integer>": "numbers()", "list<string>": "strings()"},
+}
+
+
+def generate_executable_wrapper(schema, language, user_code):
     if not schema:
         return user_code
-
-    func_name = schema.get('function_name', 'solve')
-    params = schema.get('parameters', [])
-    ret_type = schema.get('return_type', 'integer')
-    
-    if language == 'python':
-        return _gen_python_exec(func_name, params, ret_type, user_code)
-    elif language == 'cpp':
-        return _gen_cpp_exec(func_name, params, ret_type, user_code)
-    elif language == 'java':
-        return _gen_java_exec(func_name, params, ret_type, user_code)
-    return user_code
-
-def _gen_python_exec(func_name, params, ret_type, user_code):
-    lines = [
-        "import sys, json, math, collections, itertools, heapq, re, bisect\nfrom typing import *",
-        user_code,
-        "if __name__ == '__main__':",
-        "    try:",
-        "        obj = Solution()"
-    ]
-    
-    invoke_args = []
-    for i, p in enumerate(params):
-        ptype = p.get('type')
-        lines.append(f"        line_{i} = sys.stdin.readline().strip()")
-        if ptype in ['integer', 'boolean', 'list<integer>', 'list<string>']:
-            lines.append(f"        arg_{i} = json.loads(line_{i})")
-        else: # string
-            lines.append(f"        arg_{i} = line_{i}") # Or json.loads if quoted
-        invoke_args.append(f"arg_{i}")
-        
-    lines.append(f"        res = obj.{func_name}({', '.join(invoke_args)})")
-    
-    # Print result
-    if ret_type == 'boolean':
-        lines.append("        print(str(res).lower())")
-    else:
-        lines.append("        print(json.dumps(res).replace(' ', ''))")
-    
-    lines.append("    except Exception as e:")
-    lines.append("        print(e)")
-    return "\n".join(lines)
-
-def _gen_cpp_exec(func_name, params, ret_type, user_code):
-    # C++ boilerplate with simple parsers
-    return f"""
-#include <iostream>
-#include <vector>
-#include <string>
-#include <sstream>
-#include <unordered_map>
-#include <unordered_set>
-#include <map>
-#include <set>
-#include <algorithm>
-#include <queue>
-#include <stack>
-#include <cmath>
-#include <numeric>
-using namespace std;
-
-// Quick parsers
-vector<int> parseVectorInt(string s) {{
-    vector<int> res;
-    if(s.length() < 2) return res;
-    s = s.substr(1, s.length()-2);
-    stringstream ss(s);
-    string item;
-    while(getline(ss, item, ',')) {{
-        res.push_back(stoi(item));
-    }}
-    return res;
-}}
-
-vector<string> parseVectorString(string s) {{
-    vector<string> res;
-    if(s.length() < 2) return res;
-    s = s.substr(1, s.length()-2);
-    stringstream ss(s);
-    string item;
-    // VERY simplified parsing for MVP (assumes no commas inside strings)
-    while(getline(ss, item, ',')) {{
-        if(item.length() >= 2 && item[0] == '"') item = item.substr(1, item.length()-2);
-        res.push_back(item);
-    }}
-    return res;
-}}
-
-{user_code}
-
-int main() {{
-    Solution obj;
-    // Read and parse each argument (Simplified MVP implementation)
-    // Actually, to make it robust, we would inject exact reading blocks here based on params.
-    // For now, let's keep it simple.
-    
-    // In a real system, we iterate through params.
-    // I will write this out dynamically in the python builder:
-""" + _gen_cpp_main_body(func_name, params, ret_type) + """
-} 
-"""
-
-def _gen_cpp_main_body(func_name, params, ret_type):
-    lines = []
-    invoke_args = []
-    for i, p in enumerate(params):
-        ptype = p.get('type')
-        lines.append(f"    string line_{i};")
-        lines.append(f"    getline(cin, line_{i});")
-        if ptype == 'integer':
-            lines.append(f"    int arg_{i} = stoi(line_{i});")
-        elif ptype == 'list<integer>':
-            lines.append(f"    vector<int> arg_{i} = parseVectorInt(line_{i});")
-        elif ptype == 'string':
-            lines.append(f"    string arg_{i} = line_{i};")
-        elif ptype == 'boolean':
-            lines.append(f"    bool arg_{i} = (line_{i} == \"true\" || line_{i} == \"1\");")
-        elif ptype == 'list<string>':
-            lines.append(f"    vector<string> arg_{i} = parseVectorString(line_{i});")
-        invoke_args.append(f"arg_{i}")
-        
-    lines.append(f"    auto res = obj.{func_name}({', '.join(invoke_args)});")
-    
-    # Print logic
-    if ret_type == 'list<integer>' or ret_type == 'list<string>':
-        lines.append("    cout << \"[\";")
-        lines.append("    for(size_t i=0; i<res.size(); ++i) {")
-        lines.append("        cout << res[i] << (i==res.size()-1 ? \"\" : \",\");")
-        lines.append("    }")
-        lines.append("    cout << \"]\" << endl;")
-    elif ret_type == 'boolean':
-        lines.append("    cout << (res ? \"true\" : \"false\") << endl;")
-    else:
-        lines.append("    cout << res << endl;")
-        
-    return "\n".join(lines)
-
-def _gen_java_exec(func_name, params, ret_type, user_code):
-    return f"""
-import java.util.*;
-import java.io.*;
-
-{user_code}
-
-public class Main {{
-    public static int[] parseArrayInt(String s) {{
-        if(s.length() < 2) return new int[0];
-        s = s.substring(1, s.length() - 1);
-        if(s.isEmpty()) return new int[0];
-        String[] parts = s.split(",");
-        int[] res = new int[parts.length];
-        for(int i=0; i<parts.length; i++) {{
-            res[i] = Integer.parseInt(parts[i].trim());
-        }}
-        return res;
-    }}
-    
-    public static void main(String[] args) throws Exception {{
-        BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
-        Solution obj = new Solution();
-""" + _gen_java_main_body(func_name, params, ret_type) + """
-    }
-}
-"""
-
-def _gen_java_main_body(func_name, params, ret_type):
-    lines = []
-    invoke_args = []
-    for i, p in enumerate(params):
-        ptype = p.get('type')
-        lines.append(f"        String line_{i} = br.readLine();")
-        if ptype == 'integer':
-            lines.append(f"        int arg_{i} = Integer.parseInt(line_{i}.trim());")
-        elif ptype == 'list<integer>':
-            lines.append(f"        int[] arg_{i} = parseArrayInt(line_{i});")
-        elif ptype == 'string':
-            lines.append(f"        String arg_{i} = line_{i};")
-        elif ptype == 'boolean':
-            lines.append(f"        boolean arg_{i} = Boolean.parseBoolean(line_{i}.trim());")
-        invoke_args.append(f"arg_{i}")
-        
-    lines.append(f"        var res = obj.{func_name}({', '.join(invoke_args)});")
-    
-    # Print logic
-    if ret_type == 'list<integer>':
-        lines.append("        System.out.print(\"[\");")
-        lines.append("        for(int i=0; i<res.length; i++) {")
-        lines.append("            System.out.print(res[i] + (i==res.length-1 ? \"\" : \",\"));")
-        lines.append("        }")
-        lines.append("        System.out.println(\"]\");")
-    else:
-        lines.append("        System.out.println(res);")
-        
-    return "\n".join(lines)
+    validate_signature(schema)
+    name = schema["function_name"]
+    if language == "javascript":
+        return ("const ojArgs = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));\n"
+                + "const ojAnswer = (() => {\n" + user_code
+                + f"\nreturn {name}(...ojArgs);\n}})();\n"
+                + "console.log(JSON.stringify(ojAnswer));\n")
+    if language == "python":
+        return ("import sys, json, math, collections, itertools, heapq, re, bisect\nfrom typing import *\n"
+                + user_code + "\nif __name__ == '__main__':\n"
+                + f"    result = Solution().{name}(*json.load(sys.stdin))\n"
+                + "    print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))\n")
+    params = schema.get("parameters", [])
+    args = ", ".join(f"a{i}" for i in range(len(params)))
+    if language == "php":
+        return (user_code + "\n$ojArgs = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);\n"
+                + f"echo json_encode((new Solution())->{name}(...$ojArgs), JSON_THROW_ON_ERROR);\n")
+    if language == "ruby":
+        return user_code + f"\nrequire 'json'\nputs JSON.generate({name}(*JSON.parse(STDIN.read)))\n"
+    if language == "csharp":
+        types = LANGUAGES[language]["types"]
+        lines = ["var inputs = JsonSerializer.Deserialize<JsonElement[]>(Console.In.ReadToEnd());"]
+        lines += [f"var a{i} = inputs[{i}].Deserialize<{types[p['type']]}>();"
+                  for i,p in enumerate(params)]
+        lines += [f"{types[schema['return_type']]} result = new Solution().@{name}({args});",
+                  "Console.Write(JsonSerializer.Serialize(result));"]
+        return (user_code + "\nnamespace JudgeDriver { using System; using System.Text.Json;\n"
+                + "class Entry { static void Main() {\n" + "\n".join(lines) + "\n} } }\n")
+    if language == "swift":
+        types = LANGUAGES[language]["types"]
+        lines = ["var inputs = try decoder.unkeyedContainer()"]
+        lines += [f"let a{i} = try inputs.decode({types[p['type']]}.self)"
+                  for i,p in enumerate(params)]
+        lines += [f"let result: {types[schema['return_type']]} = {name}({args})",
+                  "FileHandle.standardOutput.write(try JSONEncoder().encode(result))"]
+        return ("import Foundation\n" + user_code +
+                "\nprivate struct JudgeCall: Decodable {\ninit(from decoder: Decoder) throws {\n" +
+                "\n".join(lines) + "\n}\n}\n" +
+                "_ = try JSONDecoder().decode(JudgeCall.self, from: FileHandle.standardInput.readDataToEndOfFile())\n")
+    if language == "typescript":
+        types = LANGUAGES[language]["types"]
+        signature = ", ".join(types[p["type"]] for p in params)
+        result_type = types[schema["return_type"]]
+        return (user_code + "\n" + f"const ojArgs: [{signature}] = "
+                "JSON.parse(require('node:fs').readFileSync(0, 'utf8'));\n"
+                + f"const ojResult: {result_type} = {name}(...ojArgs);\n"
+                + "console.log(JSON.stringify(ojResult));\n")
+    if language == "go":
+        types = LANGUAGES["go"]["types"]
+        lines = ["var inputs []ojJSON.RawMessage",
+                 "if err := ojJSON.NewDecoder(ojOS.Stdin).Decode(&inputs); err != nil {panic(err)}"]
+        for i, param in enumerate(params):
+            lines += [f"var a{i} {types[param['type']]}",
+                      f"if err := ojJSON.Unmarshal(inputs[{i}], &a{i}); err != nil {{panic(err)}}"]
+        lines += [f"var answer {types[schema['return_type']]} = {name}({args})"]
+        if schema["return_type"].startswith("list<"):
+            lines.append(f"if answer == nil {{answer = {types[schema['return_type']]}{{}}}}")
+        lines.append("if err := ojJSON.NewEncoder(ojOS.Stdout).Encode(answer); err != nil {panic(err)}")
+        return ('package main\nimport ojJSON "encoding/json"\nimport ojOS "os"\n' +
+                user_code + "\nfunc main(){\n" + "\n".join(lines) + "\n}\n")
+    reads = [READERS[language][p["type"]] for p in params]
+    adapter = (ADAPTERS / ("function." + language)).read_text(encoding="utf8")
+    if language == "kotlin":
+        result_type = LANGUAGES[language]["types"][schema["return_type"]]
+        lines = [f"val a{i} = {expr}" for i, expr in enumerate(reads)]
+        lines += [f"val ojResult: {result_type} = `{name}`({args})", "print(OjReader.json(ojResult))"]
+        return user_code + "\n" + adapter.replace("// CALL", "\n".join(lines))
+    if language == "rust":
+        result_type = LANGUAGES["rust"]["types"][schema["return_type"]]
+        lines = [f"let a{i} = {expr};" for i,expr in enumerate(reads)]
+        lines += [f"let answer: {result_type} = {name}({args});", "answer.emit();"]
+        return user_code + "\n" + adapter.replace("// CALL", "\n".join(lines))
+    if language == "c":
+        kind = schema["return_type"]
+        types = LANGUAGES["c"]["types"]
+        emit = {"integer": 'printf("%d", result);', "boolean": 'puts(result ? "true" : "false");',
+                "string": "oj_emit_string(result);", "list<integer>": "oj_emit_ints(result);",
+                "list<string>": "oj_emit_strings(result);"}
+        lines = [f"{types[p['type']]} a{i} = {reads[i]};" for i,p in enumerate(params)]
+        lines += [f"_Static_assert(_Generic({name}({args}), {types[kind]}: 1, default: 0), "
+                  '"Incorrect return type");',
+                  f"{types[kind]} result = {name}({args});", emit[kind]]
+        return adapter + "\n" + user_code + "\nint main(void){\n" + "\n".join(lines) + "\n}\n"
+    if language == "cpp":
+        lines = [f"auto a{i} = {expr};" for i, expr in enumerate(reads)]
+        lines += [f"auto result = Solution().{name}({args});",
+                  "static_assert(is_same_v<decltype(result), " + TYPE_TRANSLATOR[schema["return_type"]]["cpp"] + ">);",
+                  "oj::emit(result);"]
+        return adapter + "\n" + user_code + "\nint main(){\n" + "\n".join(lines) + "\n}\n"
+    lines = [f"var a{i} = {expr};" for i, expr in enumerate(reads)]
+    lines.append(f"System.out.println(json(new Solution().{name}({args})));")
+    return ("import java.util.*;\nimport java.io.*;\n" + user_code + "\n"
+            + adapter.replace("// CALL", "\n".join(lines)))

@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Text, Float, Integer, ForeignKey, Boolean, DateTime, Enum, JSON
+from sqlalchemy import Index, Column, String, Text, Float, Integer, ForeignKey, Boolean, DateTime, Enum, JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 import enum
@@ -25,6 +25,7 @@ class Problem(Base):
     __tablename__ = "problems"
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    archived = Column(Boolean, nullable=False, server_default="false", default=False)
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
     difficulty = Column(Enum(Difficulty), nullable=False)
@@ -46,6 +47,7 @@ class TestCase(Base):
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), nullable=False)
+    __table_args__ = (Index("ix_test_cases_problem_id", "problem_id"),)
     input_data = Column(Text, nullable=False)
     expected_output = Column(Text, nullable=False)
     is_hidden = Column(Boolean, default=False)

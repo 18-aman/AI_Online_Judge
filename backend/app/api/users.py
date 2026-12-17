@@ -39,11 +39,14 @@ def get_user_profile(db: Session = Depends(get_db), current_user: User = Depends
     
     submissions_list = []
     for sub, title in recent_subs:
+        times = [r["runtime_ms"] for r in sub.results or [] if r.get("runtime_ms") is not None and "id" in r]
         submissions_list.append({
             "id": str(sub.id),
             "problem_title": title,
             "verdict": sub.verdict,
-                        "language": sub.language,
+            "status": sub.status,
+            "execution_time_ms": max(times, default=None),
+            "language": sub.language,
             "created_at": sub.created_at.isoformat()
         })
         

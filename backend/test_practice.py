@@ -1,0 +1,323 @@
+import unittest
+from datetime import timedelta
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api.deps import get_current_user
+from app.api.practice import utcnow
+from app.core.database import Base, get_db
+from app.main import app
+from app.models import Problem, TestCase, Submission, User
+from app.models.user import UserRole
+from app.worker import execute_preview
+
+
+class PracticeTests(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.factory = sessionmaker(engine, expire_on_commit=False)
+        self.db = self.factory()
+        self.addCleanup(engine.dispose)
+        self.addCleanup(self.db.close)
+        self.addCleanup(app.dependency_overrides.clear)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.user = User(email="demo@example.com", username="tester", password_hash="unused")
+        problem = Problem(title="Echo", description="Echo input", difficulty="EASY", test_cases=[
+            TestCase(input_data="1", expected_output="1", is_hidden=False),
+            TestCase(input_data="2", expected_output="2", is_hidden=True)])
+        self.db.add_all([self.user, problem])
+        self.db.commit()
+        self.pid = str(problem.id)
+        self.path = "/problems/" + self.pid
+        app.dependency_overrides[get_db] = lambda: self.db
+        app.dependency_overrides[get_current_user] = lambda: self.user
+
+    def test_monitor_access_and_redis_outage(self):
+        from redis import ConnectionError as RedisConnectionError
+        from app.services.monitor import record, pulse
+        url = "/admin/performance"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.user.role = UserRole.ADMIN
+        self.db.add(Submission(problem_id=self.db.query(Problem).one().id, user_id=self.user.id,
+                               code="private-code", language="cpp", status="PENDING"))
+        self.db.commit()
+        with patch("app.services.monitor.connection", side_effect=RedisConnectionError()):
+            record("submit", "cpp", {"status":"Accepted"}, 1)
+            pulse("worker")
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["pending"], 1)
+        self.assertFalse(response.json()["redis"])
+        self.assertIsNone(response.json()["recent"])
+        self.assertNotIn("private-code", response.text)
+
+    def test_monitor_window(self):
+        from app.services.monitor import summarize
+        empty = summarize([], 1000)
+        self.assertIsNone(empty["p95"])
+        self.assertEqual(empty["buckets"], [0] * 15)
+        base = dict(kind="submit", language="cpp", error=False, wait=None, build=0, cache="bypass")
+        rows = [dict(base, at=100, ms=9000), dict(base, at=101, ms=100, wait=20, cache="hit"),
+                dict(base, at=1000, ms=400, cache="miss", build=80, error=True),
+                dict(base, at=998, ms=200, kind="run")]
+        stats = summarize(rows, 1000)
+        self.assertEqual([stats[k] for k in ("count","submissions","hits","misses","errors")], [3,2,1,1,1])
+        self.assertEqual([stats[k] for k in ("p50","p95","wait_p95","build_p50")], [200,400,20,80])
+        self.assertEqual(stats["buckets"], [1] + [0] * 13 + [2])
+
+    @patch("app.worker.execute_submission.delay")
+    @patch("app.worker.run_code_in_docker")
+    def test_pinned_revision(self, runner, delay):
+        from app.models import ProblemRevision, Rejudge
+        from app.worker import execute_submission
+        body = {"language":"python", "code":"print(input())"}
+        sid = self.client.post(self.path+"/submit", json=body).json()["submission_id"]
+        self.client.post(self.path+"/submit", json=body).raise_for_status()
+        self.assertEqual(self.db.query(ProblemRevision).count(), 1)
+        problem = self.db.query(Problem).one()
+        hidden = self.db.query(TestCase).filter_by(is_hidden=True).one()
+        old_limit = problem.time_limit
+        hidden_id = str(hidden.id)
+        hidden.expected_output = "modified"
+        hidden.is_hidden = False
+        problem.time_limit = 8
+        problem.has_custom_checker, problem.checker_code = True, "changed"
+        self.db.commit()
+
+        def grade(*args, **kwargs):
+            kwargs["provenance"].update(image="sha256:sample")
+            return {"status":"Accepted", "results":[{"status":"Accepted","id":hidden_id,"output":"private"}]}
+        runner.side_effect = grade
+        with patch("app.worker.SessionLocal", self.factory):
+            execute_submission.run(sid)
+        self.db.expire_all()
+        args = runner.call_args.args
+        self.assertEqual([c.expected_output for c in args[2]], ["1","2"])
+        self.assertEqual((args[3],args[4]), (old_limit,None))
+        response = self.client.get("/problems/submissions/"+sid)
+        self.assertNotIn("private", response.text)
+        self.assertTrue(response.json()["results"][0]["hidden"])
+        route = "/admin/submissions/"+sid+"/rejudge"
+        self.assertEqual(self.client.post(route,json={"mode":"current"}).status_code,403)
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        rid = self.client.post(route,json={"mode":"current"}).json()["id"]
+        self.assertEqual(self.client.post(route,json={"mode":"original"}).status_code,409)
+        self.assertEqual(self.db.query(ProblemRevision).count(),2)
+        problem.time_limit = 9
+        self.db.commit()
+        with patch("app.worker.SessionLocal", self.factory):
+            execute_submission.run(rid, True)
+            execute_submission.run(rid, True)
+        self.assertEqual(runner.call_count,2)
+        self.assertEqual(runner.call_args.args[3:5],(8,"changed"))
+        self.assertEqual(self.db.query(Rejudge).one().status,"COMPLETED")
+        self.assertEqual(self.db.query(Submission).count(),2)
+        self.client.delete("/admin"+self.path).raise_for_status()
+        self.assertEqual(self.client.get("/problems/").json(),[])
+        self.assertEqual(self.client.post(self.path+"/submit",json=body).status_code,404)
+        self.assertEqual(len(self.client.get(self.path+"/history").json()),2)
+        self.client.post("/admin"+self.path+"/restore").raise_for_status()
+        self.assertEqual(len(self.client.get("/problems/").json()),1)
+
+    def test_legacy_replay_unavailable(self):
+        self.user.role = UserRole.ADMIN
+        old = Submission(problem_id=self.db.query(Problem).one().id,user_id=self.user.id,
+                         code="pass",language="python",status="COMPLETED",verdict="Accepted")
+        self.db.add(old)
+        self.db.commit()
+        route = f"/admin/submissions/{old.id}/rejudge"
+        self.assertEqual(self.client.post(route,json={"mode":"original"}).status_code,409)
+        self.assertIsNone(self.client.get(self.path+"/history").json()[0]["version"])
+
+    def test_catalog(self):
+        from sqlalchemy import event
+        from app.models import Topic
+        topic = Topic(name="Math")
+        for n in range(205):
+            self.db.add(Problem(title=f"Task {n}", description="Details", topics=[topic],
+                                difficulty="MEDIUM", test_cases=[TestCase(input_data="0",expected_output="0")]))
+        self.db.commit()
+        queries = []
+        event.listen(self.db.get_bind(), "before_cursor_execute", lambda *args: queries.append(args[2]))
+        url = "/problems/catalog"
+        page = self.client.post(url, json={"topic":"Math", "skip":200}).json()
+        self.assertEqual(len(queries), 3)
+        self.assertEqual(page["total"], 205)
+        self.assertEqual(len(page["items"]), 5)
+        self.assertNotIn("description", page["items"][0])
+        self.assertEqual(self.client.get(url+"/overview").json()["counts"]["MEDIUM"]["total"],205)
+        self.assertEqual(self.client.post(url,json={"search":"%"}).json()["total"],0)
+        self.assertEqual(self.client.post(url,json={"saved":[self.pid],"random":True}).json()["id"],self.pid)
+
+    @patch("app.api.admin.run_code_in_docker")
+    def test_generation(self, run):
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        url = "/admin"+self.path+"/generate-testcases"
+        data = {"inputs":["3","4"],"reference_code":"print(input())","language":"python","sample_count":1}
+        run.return_value = {"status":"Executed","results":[{"status":"Executed","output":x} for x in data["inputs"]]}
+        for count in (2,0):
+            response = self.client.post(url,json=data)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(len(response.json()["cases"]),count)
+        self.assertTrue(self.db.query(TestCase).filter_by(input_data="4").one().is_hidden)
+        self.assertEqual(self.client.post(url,json=dict(data,sample_count=2)).status_code,409)
+
+    @patch("app.worker.execute_submission.delay", side_effect=ConnectionError)
+    @patch("app.worker.run_code_in_docker")
+    def test_recovery(self, runner, delay):
+        from app.dispatch import recover_due
+        from app.worker import execute_submission
+        job = self.client.post(self.path+"/submit",json={"code":"pass","language":"python"}).json()
+        sid = job["submission_id"]
+        with patch("app.worker.SessionLocal",self.factory), patch("app.dispatch.SessionLocal",self.factory), patch.object(execute_submission,"apply_async") as publish:
+            recover_due()
+            recover_due()
+            publish.assert_called_once_with(args=[sid],retry=False)
+            def stale(*args, **kwargs):
+                with self.factory.begin() as db:
+                    db.query(Submission).update({"next_dispatch_at":utcnow()-timedelta(seconds=5)})
+                recover_due()
+                return {"status":"Wrong Answer","results":[]}
+            runner.side_effect = stale
+            execute_submission.run(sid)
+            self.assertEqual(self.db.query(Submission).one().status,"PENDING")
+            runner.side_effect = None
+            runner.return_value = {"status":"Accepted","results":[]}
+            execute_submission.run(sid)
+            execute_submission.run(sid)
+            self.db.expire_all()
+            row = self.db.query(Submission).one()
+            self.assertEqual((row.verdict,row.attempts,runner.call_count),("Accepted",2,2))
+
+    @patch("app.worker.execute_submission.delay")
+    @patch("app.worker.run_code_in_docker")
+    def test_bounded_retries(self, runner, delay):
+        from app.worker import execute_submission
+        runner.return_value = {"status":"Internal Judge Error","results":[]}
+        sid = self.client.post(self.path+"/submit",json={"code":"pass","language":"python"}).json()["submission_id"]
+        with patch("app.worker.SessionLocal",self.factory):
+            for _ in range(4):
+                execute_submission.run(sid)
+        self.assertEqual(runner.call_count,3)
+        self.assertEqual(self.db.query(Submission).one().status,"FAILED")
+
+    def test_daily_discussion_and_recommendations(self):
+        self.assertEqual(self.client.get("/practice").json()["daily"]["id"], self.pid)
+        self.assertEqual(self.client.post(self.path+"/comments", json={"body":"  "}).status_code, 400)
+        self.assertEqual(self.client.post(self.path+"/comments", json={"body":"Hint?"}).status_code, 201)
+        self.assertEqual(self.client.get(self.path+"/comments").json()[0]["username"], "tester")
+        self.assertEqual(self.client.get("/recommendations/").json()[0]["id"], self.pid)
+
+    @patch("app.worker.execute_submission.delay")
+    def test_contest(self, delay):
+        now = utcnow()
+        event = {"title":"Test", "start":(now-timedelta(minutes=5)).isoformat()+"Z",
+                 "end":(now+timedelta(minutes=20)).isoformat()+"Z", "problems":[self.pid]}
+        self.assertEqual(self.client.post("/contests", json=event).status_code, 403)
+        self.user.role = UserRole.ADMIN
+        cid = self.client.post("/contests", json=event).json()["id"]
+        self.user.role = UserRole.USER
+        self.assertEqual(self.client.get("/contests").json()[0]["state"], "Live")
+        body = {"code":"print(input())", "language":"python", "contest_id":str(uuid4())}
+        self.assertEqual(self.client.post(self.path+"/submit",json=body).status_code, 409)
+        for contest, verdict in [(None,"Accepted"),(cid,"Wrong Answer"),(cid,"Accepted"),(cid,"Accepted")]:
+            body["contest_id"] = contest
+            data = self.client.post(self.path+"/submit", json=body).json()
+            row = self.db.query(Submission).order_by(Submission.created_at.desc()).first()
+            row.status, row.verdict = "COMPLETED", verdict
+            self.db.commit()
+        board = self.client.get("/contests/"+cid+"/standings").json()
+        self.assertEqual(board[0]["score"],100)
+        self.assertEqual(board[0]["penalty"],25)
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        self.assertEqual(self.client.delete("/admin"+self.path).status_code,409)
+        from app.worker import execute_submission
+        rid = self.client.post("/admin/submissions/"+data["submission_id"]+"/rejudge",
+                               json={"mode":"current"}).json()["id"]
+        with patch("app.worker.SessionLocal",self.factory), patch("app.worker.run_code_in_docker",
+                return_value={"status":"Wrong Answer", "results":[]}):
+            execute_submission.run(rid, True)
+        self.assertEqual(self.client.get("/contests/"+cid+"/standings").json(),board)
+        self.user.role = UserRole.USER
+        self.assertEqual(self.client.get("/practice").json()["streak"],1)
+        self.assertEqual(len(self.client.get(self.path+"/history").json()),4)
+        url = "/problems/submissions/"+data["submission_id"]+"/source"
+        self.assertEqual(self.client.get(url).json()["code"], body["code"])
+        self.user = User(id=uuid4(),role=UserRole.USER)
+        self.assertEqual(self.client.get(url).status_code,404)
+        self.assertEqual(self.client.get(self.path+"/history").json(),[])
+
+    @patch("app.worker.run_code_in_docker")
+    def test_preview(self, runner):
+        with patch("app.worker.SessionLocal", self.factory):
+            execute_preview.run(self.pid,"python","pass",None)
+            self.assertEqual([case.input_data for case in runner.call_args.args[2]], ["1"])
+            execute_preview.run(self.pid,"python","pass","")
+            case, = runner.call_args.args[2]
+            self.assertEqual(case.input_data,"")
+            self.assertIsNone(case.expected_output)
+        self.assertEqual(self.db.query(Submission).count(),0)
+
+    @patch("app.worker.execute_preview.apply_async")
+    def test_invalid_custom_input_never_queued(self, publish):
+        row = self.db.query(Problem).one()
+        row.signature_schema = {"function_name":"echo", "return_type":"integer", "io_version":2,
+                                "parameters":[{"type":"integer", "name":"value"}]}
+        self.db.commit()
+        body = {"language":"cpp", "code":"source", "custom_input":"[true]"}
+        self.assertEqual(self.client.post(self.path+"/run", json=body).status_code, 422)
+        publish.assert_not_called()
+        body["custom_input"] = "[1]"
+        self.assertEqual(self.client.post(self.path+"/run", json=body).status_code, 202)
+        self.assertEqual(publish.call_args.kwargs["args"][-1], str(self.user.id))
+
+    def test_ratings(self):
+        from app.api.practice import rate_field
+        ratings = {}
+        rate_field([{"username":"sam", "rank":1}, {"username":"lee","rank":2}], ratings)
+        self.assertEqual(ratings, {"sam":1216,"lee":1184})
+        self.assertEqual(self.client.get("/ratings").json(), [])
+
+    @patch("app.api.interview.Groq")
+    def test_interview(self, provider):
+        from app.core.config import settings
+        from uuid import UUID
+        sub = Submission(user_id=self.user.id, problem_id=UUID(self.pid), language="python",
+                         code="print(input())", status="COMPLETED", verdict="Accepted",
+                         results=[{"status":"Accepted","expected":"private-test-data"}])
+        self.db.add(sub)
+        self.db.commit()
+        request = {"submission_id":str(sub.id),"approach":"I read the input once."}
+        with patch.object(settings, "GROQ_API_KEY", "mock"):
+            response = self.client.post("/interview",json=request).json()
+            self.assertEqual(response["passed"],1)
+            self.assertEqual(response["mode"],"Guided practice")
+            provider.assert_not_called()
+            request.update(question=response["text"],answer="Only one value is needed.",use_ai=True)
+            from types import SimpleNamespace
+            create = provider.return_value.chat.completions.create
+            create.return_value.choices = [SimpleNamespace(message=SimpleNamespace(content="Good explanation"))]
+            feedback = self.client.post("/interview",json=request).json()
+            self.assertEqual(feedback["text"],"Good explanation")
+            self.assertNotIn("private-test-data",str(create.call_args))
+            create.side_effect = RuntimeError("private failure")
+            fallback = self.client.post("/interview",json=request).json()
+            self.assertNotIn("private failure",str(fallback))
+            self.assertIn("Guided practice",fallback["mode"])
+        self.user = User(id=uuid4(),role=UserRole.USER)
+        self.assertEqual(self.client.post("/interview",json=request).status_code,404)
+
+    def test_registration_limits(self):
+        for password in ["tiny", "x"*73]:
+            data = {"username":"candidate","email":"test@example.com","password":password}
+            self.assertEqual(self.client.post("/auth/register",json=data).status_code,422)

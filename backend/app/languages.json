@@ -1,0 +1,246 @@
+{
+  "python": {
+    "label": "Python",
+    "image": "python:3.9-slim",
+    "file": "solution.py",
+    "build": null,
+    "run": "python -B solution.py",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "str",
+      "list<integer>": "List[int]",
+      "list<string>": "List[str]"
+    },
+    "parameter": "$typeName: $type",
+    "starter": "class Solution:\n    def $name($params) -> $return:\n        pass",
+    "standalone": "import sys\n\n# Read stdin and write stdout\n"
+  },
+  "cpp": {
+    "label": "C++",
+    "image": "gcc:latest",
+    "file": "solution.cpp",
+    "build": "g++ -std=c++17 solution.cpp -o solution",
+    "run": "./solution",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "string",
+      "list<integer>": "vector<int>",
+      "list<string>": "vector<string>"
+    },
+    "parameter": "$type$ref $typeName",
+    "starter": "class Solution {\npublic:\n    $return $name($params) {\n        \n    }\n};",
+    "standalone": "#include <iostream>\nusing namespace std;\n\nint main() {\n    return 0;\n}",
+    "artifact": "solution"
+  },
+  "java": {
+    "label": "Java",
+    "image": "eclipse-temurin:17-jdk-jammy",
+    "file": "Main.java",
+    "build": "javac Main.java",
+    "run": "java -Dfile.encoding=UTF-8 Main",
+    "types": {
+      "integer": "int",
+      "boolean": "boolean",
+      "string": "String",
+      "list<integer>": "int[]",
+      "list<string>": "String[]"
+    },
+    "parameter": "$type $typeName",
+    "starter": "class Solution {\n    public $return $name($params) {\n        \n    }\n}",
+    "standalone": "import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner in = new Scanner(System.in);\n    }\n}",
+    "artifact": "*.class"
+  },
+  "c": {
+    "label": "C (C17)",
+    "image": "gcc:latest",
+    "file": "solution.c",
+    "build": "gcc -std=c17 -O2 solution.c -o solution -lm",
+    "run": "./solution",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "OjString",
+      "list<integer>": "OjInts",
+      "list<string>": "OjStrings"
+    },
+    "parameter": "$type $typeName",
+    "starter": "// Provided structs have .data and .length fields.\n// OjString holds UTF-8 bytes, OjInts holds int[], OjStrings holds OjString[].\n$return $name($params) {\n    // Return storage must remain valid after the function exits.\n}\n",
+    "standalone": "#include <stdio.h>\n\nint main(void) {\n    return 0;\n}\n",
+    "artifact": "solution"
+  },
+  "javascript": {
+    "label": "JavaScript (Node.js 22)",
+    "image": "node:22-bookworm-slim",
+    "file": "solution.cjs",
+    "build": "node --check solution.cjs",
+    "run": "node solution.cjs",
+    "types": {
+      "integer": "number",
+      "boolean": "boolean",
+      "string": "string",
+      "list<integer>": "number[]",
+      "list<string>": "string[]"
+    },
+    "parameter": "$typeName",
+    "starter": "// Returns $return\nfunction $name($params) {\n    \n}\n",
+    "standalone": "const input = require('node:fs').readFileSync(0, 'utf8');\n// Write the answer with console.log()\n",
+    "artifact": null
+  },
+  "go": {
+    "label": "Go 1.25",
+    "image": "online-judge-go:1.25",
+    "file": "solution.go",
+    "build": "cp -R /opt/stdlib /tmp/cache && go build -p 2 -ldflags='-s -w' -o solution solution.go",
+    "build_seconds": 90,
+    "build_tmp_mb": 256,
+    "build_file_kb": 32768,
+    "run": "./solution",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "string",
+      "list<integer>": "[]int",
+      "list<string>": "[]string"
+    },
+    "parameter": "$typeName $type",
+    "starter": "// Add imports here if needed. The judge supplies package main.\nfunc $name($params) $return {\n    panic(\"TODO\")\n}\n",
+    "standalone": "package main\n\nimport \"fmt\"\n\nfunc main() {\n    var input string\n    fmt.Scan(&input)\n    // Write your answer with fmt.Println\n}\n",
+    "artifact": "solution"
+  },
+  "rust": {
+    "label": "Rust 1.92",
+    "image": "rust:1.92-slim-bookworm",
+    "file": "solution.rs",
+    "build": "rustc --edition=2024 -C strip=symbols -C opt-level=1 solution.rs -o solution",
+    "run": "./solution",
+    "types": {
+      "integer": "i32",
+      "boolean": "bool",
+      "string": "String",
+      "list<integer>": "Vec<i32>",
+      "list<string>": "Vec<String>"
+    },
+    "parameter": "$typeName: $type",
+    "starter": "fn $name($params) -> $return {\n    todo!()\n}\n",
+    "standalone": "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    // Write your answer with println!\n}\n",
+    "artifact": "solution"
+  },
+  "typescript": {
+    "label": "TypeScript 5.9",
+    "image": "online-judge-typescript:5.9.3",
+    "file": "solution.ts",
+    "build": "/opt/ts/node_modules/.bin/tsc --target ES2022 --module commonjs --moduleDetection force --typeRoots /opt/ts/node_modules/@types --types node --strict --skipLibCheck --noEmitOnError --pretty false solution.ts 1>&2",
+    "build_seconds": 45,
+    "run": "node solution.js",
+    "types": {
+      "integer": "number",
+      "boolean": "boolean",
+      "string": "string",
+      "list<integer>": "number[]",
+      "list<string>": "string[]"
+    },
+    "parameter": "$typeName: $type",
+    "starter": "function $name($params): $return {\n    throw new Error(\"TODO\");\n}\n",
+    "standalone": "import { readFileSync } from 'node:fs';\n\nconst input = readFileSync(0, 'utf8');\n// Write your answer with console.log()\n",
+    "artifact": "solution.js"
+  },
+  "kotlin": {
+    "label": "Kotlin 2.2",
+    "image": "online-judge-kotlin:2.2.21",
+    "file": "Main.kt",
+    "build": "HOME=/tmp /opt/kotlinc/bin/kotlinc -J-XX:ActiveProcessorCount=1 -J-XX:+UseSerialGC -J-Xmx256m -jvm-target 17 Main.kt -d solution.jar",
+    "build_seconds": 90,
+    "run": "java -Dfile.encoding=UTF-8 -cp solution.jar:/opt/kotlinc/lib/kotlin-stdlib.jar MainKt",
+    "types": {
+      "integer": "Int",
+      "boolean": "Boolean",
+      "string": "String",
+      "list<integer>": "IntArray",
+      "list<string>": "Array<String>"
+    },
+    "parameter": "$typeName: $type",
+    "starter": "fun $name($params): $return {\n    TODO()\n}\n",
+    "standalone": "fun main() {\n    val input = System.`in`.bufferedReader().readText()\n    // Write your answer with println()\n}\n",
+    "artifact": "solution.jar"
+  },
+  "csharp": {
+    "label": "C# (.NET 8)",
+    "image": "mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim",
+    "file": "Solution.cs",
+    "build": "printf -- '-r:%s\\n' /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/8.*/ref/net8.0/*.dll > /tmp/refs && HOME=/tmp dotnet /usr/share/dotnet/sdk/8.*/Roslyn/bincore/csc.dll -nologo -langversion:12 -out:/tmp/solution.dll @/tmp/refs Solution.cs 1>&2 && cp /tmp/solution.dll solution.dll",
+    "run": "HOME=/tmp dotnet exec --runtimeconfig /usr/share/dotnet/sdk/8.*/Roslyn/bincore/csc.runtimeconfig.json solution.dll",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "string",
+      "list<integer>": "int[]",
+      "list<string>": "string[]"
+    },
+    "parameter": "$type $typeName",
+    "starter": "using System;\n\npublic class Solution {\n    public $return $name($params) {\n        throw new NotImplementedException();\n    }\n}\n",
+    "standalone": "using System;\n\nvar input = Console.In.ReadToEnd();\n// Write the answer with Console.WriteLine()\n",
+    "build_seconds": 45,
+    "build_file_kb": "unlimited",
+    "run_file_kb": "unlimited",
+    "artifact": "solution.dll"
+  },
+  "php": {
+    "label": "PHP 8.4",
+    "image": "php:8.4-cli-bookworm",
+    "file": "solution.php",
+    "build": "php -l solution.php 1>&2",
+    "run": "php -d display_errors=stderr solution.php",
+    "types": {
+      "integer": "int",
+      "boolean": "bool",
+      "string": "string",
+      "list<integer>": "array",
+      "list<string>": "array"
+    },
+    "parameter": "$type $$typeName",
+    "starter": "<?php\ndeclare(strict_types=1);\n\nclass Solution {\n    public function $name($params): $return {\n        throw new LogicException('TODO');\n    }\n}\n",
+    "standalone": "<?php\n$input = stream_get_contents(STDIN);\n// Write the answer with echo\n",
+    "artifact": null
+  },
+  "ruby": {
+    "label": "Ruby 3.4",
+    "image": "ruby:3.4-slim-bookworm",
+    "file": "solution.rb",
+    "build": "ruby -c solution.rb",
+    "run": "ruby -EUTF-8 solution.rb",
+    "types": {
+      "integer": "Integer",
+      "boolean": "Boolean",
+      "string": "String",
+      "list<integer>": "Array<Integer>",
+      "list<string>": "Array<String>"
+    },
+    "parameter": "$typeName",
+    "starter": "# Returns $return\ndef $name($params)\n  raise 'TODO'\nend\n",
+    "standalone": "input = STDIN.read\n# Write the answer with puts\n",
+    "artifact": null
+  },
+  "swift": {
+    "label": "Swift 6.1",
+    "image": "swift:6.1-jammy",
+    "file": "main.swift",
+    "build": "HOME=/tmp swiftc -module-cache-path /tmp/modules -j 1 main.swift -o solution",
+    "run": "./solution",
+    "types": {
+      "integer": "Int",
+      "boolean": "Bool",
+      "string": "String",
+      "list<integer>": "[Int]",
+      "list<string>": "[String]"
+    },
+    "parameter": "_ $typeName: $type",
+    "starter": "func $name($params) -> $return {\n    fatalError(\"TODO\")\n}\n",
+    "standalone": "import Foundation\n\nlet input = FileHandle.standardInput.readDataToEndOfFile()\n// Write the answer with print()\n",
+    "build_seconds": 90,
+    "build_file_kb": 65536,
+    "build_tmp_mb": 256,
+    "artifact": "solution"
+  }
+}

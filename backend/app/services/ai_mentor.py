@@ -1,11 +1,11 @@
 from groq import Groq
 from app.core.config import settings
 
-def get_mentor_hint(problem_title: str, problem_description: str, user_code: str, language: str) -> str:
+def get_mentor_hint(problem_title: str, problem_description: str, user_code: str, language: str, level: int = 1) -> str:
     GROQ_API_KEY = settings.GROQ_API_KEY
     if not GROQ_API_KEY:
         return "Groq API Key is missing. Please configure GROQ_API_KEY in the backend."
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=25, max_retries=1)
     system_prompt = (
         "You are an elite Socratic AI Coding Mentor for a competitive programming platform. "
         "Your goal is to guide the user to the solution ONE tiny step at a time. "
@@ -15,6 +15,9 @@ def get_mentor_hint(problem_title: str, problem_description: str, user_code: str
         "3. Keep your response to a single short sentence or a thought-provoking question. "
         "4. If the code is already perfect, just say 'Your logic looks solid, try submitting!'"
     )
+    system_prompt += (" Ask a guiding question without naming the technique.",
+                      " Identify a useful technique and its key invariant.",
+                      " Give one concrete next implementation step in plain language.")[level-1]
     user_prompt = f"Problem: {problem_title}\nDescription: {problem_description}\nUser Code ({language}):\n{user_code}\n\nWhat is the next hint?"
     try:
         response = client.chat.completions.create(
@@ -24,14 +27,14 @@ def get_mentor_hint(problem_title: str, problem_description: str, user_code: str
             max_tokens=100
         )
         return response.choices[0].message.content
-    except Exception as e:
-        return f"Error contacting AI Mentor: {str(e)}"
+    except Exception:
+        return "The AI service is unavailable. Try again later."
 
 def get_code_review(problem_title: str, user_code: str, language: str) -> str:
     GROQ_API_KEY = settings.GROQ_API_KEY
     if not GROQ_API_KEY:
         return "Groq API Key missing."
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=25, max_retries=1)
     system_prompt = (
         "You are an expert Principal Engineer doing a Code Review. "
         "Review the provided code. Point out bad practices, variable naming issues, bugs, and edge cases. "
@@ -46,14 +49,14 @@ def get_code_review(problem_title: str, user_code: str, language: str) -> str:
             max_tokens=500
         )
         return response.choices[0].message.content
-    except Exception as e:
-        return f"Error contacting AI: {str(e)}"
+    except Exception:
+        return "The AI service is unavailable. Try again later."
 
 def get_complexity_analysis(user_code: str, language: str) -> str:
     GROQ_API_KEY = settings.GROQ_API_KEY
     if not GROQ_API_KEY:
         return "Groq API Key missing."
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=25, max_retries=1)
     system_prompt = (
         "You are an algorithm analysis bot. "
         "Calculate the Big-O Time Complexity and Space Complexity of the user's code. "
@@ -68,8 +71,8 @@ def get_complexity_analysis(user_code: str, language: str) -> str:
             max_tokens=300
         )
         return response.choices[0].message.content
-    except Exception as e:
-        return f"Error contacting AI: {str(e)}"
+    except Exception:
+        return "The AI service is unavailable. Try again later."
 
 
 
@@ -78,7 +81,7 @@ def get_code_explanation(user_code: str, language: str) -> str:
     GROQ_API_KEY = settings.GROQ_API_KEY
     if not GROQ_API_KEY:
         return "Groq API Key missing."
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=25, max_retries=1)
     system_prompt = (
         "You are an expert coding instructor. Explain the provided code step-by-step."
         "Break down the logic clearly so a beginner can understand it. Use bullet points."
@@ -92,14 +95,14 @@ def get_code_explanation(user_code: str, language: str) -> str:
             max_tokens=600
         )
         return response.choices[0].message.content
-    except Exception as e:
-        return f"Error contacting AI: {str(e)}"
+    except Exception:
+        return "The AI service is unavailable. Try again later."
 
 def get_code_debug(user_code: str, language: str) -> str:
     GROQ_API_KEY = settings.GROQ_API_KEY
     if not GROQ_API_KEY:
         return "Groq API Key missing."
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=25, max_retries=1)
     system_prompt = (
         "You are an expert debugger. Find the logical flaws or bugs in the provided code."
         "Explain WHY it fails and HOW to fix it, but DO NOT provide the complete rewritten code."
@@ -113,5 +116,5 @@ def get_code_debug(user_code: str, language: str) -> str:
             max_tokens=600
         )
         return response.choices[0].message.content
-    except Exception as e:
-        return f"Error contacting AI: {str(e)}"
+    except Exception:
+        return "The AI service is unavailable. Try again later."

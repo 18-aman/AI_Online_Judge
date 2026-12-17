@@ -1,0 +1,23 @@
+private object OjReader {
+    private val input = System.`in`.bufferedReader()
+    fun number() = input.readLine().toInt()
+    fun text() = String(java.util.HexFormat.of().parseHex(input.readLine().substring(1)), Charsets.UTF_8)
+
+    fun json(value: Any): String = when (value) {
+        is String -> buildString {
+            append('"')
+            for (c in value) when {
+                c == '"' || c == '\\' -> append('\\').append(c)
+                c.code < 32 -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+                else -> append(c)
+            }
+            append('"')
+        }
+        is IntArray -> value.joinToString(",", "[", "]")
+        is Array<*> -> value.joinToString(",", "[", "]") { json(it as String) }
+        else -> value.toString()
+    }
+}
+fun main() {
+    // CALL
+}
