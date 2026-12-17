@@ -8,7 +8,7 @@ type Mode = "practice"|"rated";
 type Event = {id:string;title:string;start:string;end:string;state:string;mode:Mode;problems:Task[]};
 const RULES:Record<Mode,string> = {
   practice:"Practice event: unrated. Results appear in the standings but never change contest ratings.",
-  rated:"Rated contest: final standings update contest ratings for every player who submitted.",
+  rated:"Rated contest: problems are unseen until the start, the AI coach and discussion are off while it runs, and final standings update ratings for every player who submitted.",
 };
 type Rank = {username:string;score:number;penalty:number;rank:number};
 

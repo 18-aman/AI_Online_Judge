@@ -52,18 +52,29 @@ def report_worker(**kwargs):
 
 
 @celery_app.task(name="execute_preview")
-def execute_preview(problem_id, language, code, custom_input, owner=None):
+def execute_preview(problem_id, language, code, custom_input, owner=None, revision=None):
+    """Run examples or custom input. Never scores. A contest run passes its pinned revision."""
     from app.models.problem import TestCase
+    from types import SimpleNamespace
     from uuid import UUID
+    custom = [TestCase(id="custom", input_data=custom_input, expected_output=None)] if custom_input is not None else None
     with SessionLocal() as db:
-        problem = db.get(Problem, UUID(problem_id))
-        if not problem:
-            return {"status": "Problem unavailable", "results": []}
-        cases = ([TestCase(id="custom", input_data=custom_input, expected_output=None)]
-                 if custom_input is not None else db.query(TestCase).filter_by(
-                     problem_id=problem.id, is_hidden=False).order_by(TestCase.id).all())
-        checker = problem.checker_code if custom_input is None and problem.has_custom_checker else None
-        args = (language, code, cases, problem.time_limit, checker, problem.signature_schema, problem.memory_limit)
+        if revision:
+            row = db.get(ProblemRevision, UUID(revision))
+            if not row:
+                return {"status": "Problem unavailable", "results": []}
+            data = row.payload
+            cases = custom or [SimpleNamespace(**c) for c in data["cases"] if not c["is_hidden"]]
+            checker = data["checker"] if custom is None else None
+            args = (language, code, cases, data["time_limit"], checker, data["signature_schema"], data["memory_limit"])
+        else:
+            problem = db.get(Problem, UUID(problem_id))
+            if not problem:
+                return {"status": "Problem unavailable", "results": []}
+            cases = custom or db.query(TestCase).filter_by(
+                problem_id=problem.id, is_hidden=False).order_by(TestCase.id).all()
+            checker = problem.checker_code if custom is None and problem.has_custom_checker else None
+            args = (language, code, cases, problem.time_limit, checker, problem.signature_schema, problem.memory_limit)
     start = time.monotonic()
     result = run_code_in_docker(*args, cache_owner=owner)
     if not execute_preview.request.called_directly:

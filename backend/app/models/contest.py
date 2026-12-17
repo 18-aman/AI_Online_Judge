@@ -26,7 +26,9 @@ class ContestProblem(Base):
     contest_id = Column(UUID(as_uuid=True), ForeignKey("contests.id", ondelete="CASCADE"), primary_key=True)
     problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True)
     points = Column(Integer, default=100)
-    
+    # Grading data frozen when the contest is scheduled. Null only for contests created before pinning.
+    revision_id = Column(UUID(as_uuid=True), ForeignKey("problem_revisions.id"), nullable=True)
+
     contest = relationship("Contest", back_populates="problems")
     problem = relationship("Problem")
 

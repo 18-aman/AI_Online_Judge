@@ -1,6 +1,6 @@
 import uuid
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List
 from app.languages import Language
 from app.services.ai_mentor import get_code_debug, get_code_explanation
@@ -15,6 +15,8 @@ from app.services.revisions import capture
 from app.models.user import User
 from app.schemas.problem import ProblemResponse, ProblemDetailResponse, TestCaseResponse
 from app.api.deps import get_current_user
+from app.models.contest import Contest, ContestProblem
+from app.services.catalog import require_open
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -36,7 +38,8 @@ def catalog_stats(db: Session = Depends(get_db), user: User = Depends(get_curren
 
 
 @router.get("/{problem_id}", response_model=ProblemDetailResponse)
-def get_problem(problem_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_problem(problem_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     problem = db.query(Problem).options(
         selectinload(Problem.test_cases.and_(TestCase.is_hidden.is_(False))),
         selectinload(Problem.topics)).filter(Problem.id == problem_id, Problem.archived.is_(False)).first()
@@ -59,17 +62,15 @@ def submit_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session =
     problem = db.query(Problem).filter_by(id=problem_id, archived=False).with_for_update().first()
     if not problem:
         raise HTTPException(404, "Problem unavailable.")
-    from datetime import datetime, timezone
-    from app.models.contest import Contest, ContestProblem
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utcnow()
     if request.contest_id:
-        contest = db.get(Contest, request.contest_id)
-        if not contest or not (contest.start_time <= now < contest.end_time):
-            raise HTTPException(409, "Contest is not active.")
-        if not db.get(ContestProblem, (contest.id, problem_id)):
-            raise HTTPException(409, "Problem is outside this contest.")
+        # Contest entries grade against the revision frozen at scheduling, never the live problem.
+        revision_id = live_entry(db, request.contest_id, problem_id).revision_id or capture(db, problem_id)
+    else:
+        require_open(db, problem_id, current_user)
+        revision_id = capture(db, problem_id)
     submission = Submission(
-        revision_id=capture(db, problem_id),
+        revision_id=revision_id,
         contest_id=request.contest_id, created_at=now,
         id=uuid.uuid4(),
         problem_id=problem_id,
@@ -90,6 +91,21 @@ def submit_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session =
         db.query(Submission).filter_by(id=sid, status="PENDING").update({"next_dispatch_at": now})
         db.commit()
     return {"submission_id": str(sid), "status": "PENDING"}
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def live_entry(db, contest_id, problem_id):
+    """The contest's entry for a problem, if the contest is running now (server clock)."""
+    contest = db.get(Contest, contest_id)
+    if not contest or not (contest.start_time <= utcnow() < contest.end_time):
+        raise HTTPException(409, "Contest is not active.")
+    entry = db.get(ContestProblem, (contest.id, problem_id))
+    if not entry:
+        raise HTTPException(409, "Problem is outside this contest.")
+    return entry
+
 
 @router.get("/submissions/{submission_id}")
 def get_submission_status(submission_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -131,7 +147,9 @@ def visible_results(results, public_ids):
 
 
 @router.post("/{problem_id}/review")
-def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
+def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -141,7 +159,9 @@ def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session =
     return {"review": review}
 
 @router.post("/{problem_id}/complexity")
-def analyze_complexity(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
+def analyze_complexity(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -151,7 +171,9 @@ def analyze_complexity(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Se
     return {"analysis": analysis}
 
 @router.post("/{problem_id}/mentor")
-def ask_mentor(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
+def ask_mentor(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -171,18 +193,31 @@ def run_code(problem_id: uuid.UUID, request: RunRequest, db: Session = Depends(g
     problem = db.get(Problem, problem_id)
     if not problem or problem.archived:
         raise HTTPException(404, "Problem unavailable.")
-    if request.custom_input is None and not db.query(TestCase.id).filter_by(problem_id=problem_id, is_hidden=False).first():
+    revision = None
+    if request.contest_id:
+        entry = live_entry(db, request.contest_id, problem_id)
+        revision = db.get(ProblemRevision, entry.revision_id) if entry.revision_id else None
+    else:
+        require_open(db, problem_id, user)
+    if revision:
+        schema = revision.payload["signature_schema"]
+        has_examples = any(not c["is_hidden"] for c in revision.payload["cases"])
+    else:
+        schema = problem.signature_schema
+        has_examples = db.query(TestCase.id).filter_by(problem_id=problem_id, is_hidden=False).first()
+    if request.custom_input is None and not has_examples:
         raise HTTPException(409, "No examples available. Try custom input.")
-    if request.custom_input is not None and problem.signature_schema:
+    if request.custom_input is not None and schema:
         from app.services.contract import arguments
         try:
-            arguments(problem.signature_schema, request.custom_input)
+            arguments(schema, request.custom_input)
         except (ValueError, RecursionError) as exc:
             raise HTTPException(422, "Input does not match the function signature.") from exc
     # Namespace the result key by authenticated owner. Preview jobs never affect scores.
     nonce = uuid.uuid4()
     try:
         execute_preview.apply_async(args=[str(problem_id), request.language, request.code, request.custom_input, str(user.id)],
+                                    kwargs={"revision": str(revision.id)} if revision else {},
                                     task_id=str(uuid.uuid5(user.id, str(nonce))), expires=180)
     except Exception as exc:
         raise HTTPException(503, "Preview queue unavailable.") from exc
@@ -219,11 +254,15 @@ def source(submission_id: uuid.UUID, db: Session = Depends(get_db), user: User =
 
 
 @router.post("/{problem_id}/explain")
-def explain_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
+def explain_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     explanation = get_code_explanation(request.code, request.language)
     return {"message": explanation}
 
 @router.post("/{problem_id}/debug")
-def debug_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db)):
+def debug_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    require_open(db, problem_id, user)
     debug_info = get_code_debug(request.code, request.language)
     return {"message": debug_info}

@@ -332,6 +332,98 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual(self.client.post("/contests", json=event).status_code, 201)
         self.assertEqual(sorted(c["mode"] for c in self.client.get("/contests").json()), ["practice", "rated"])
 
+    def schedule(self, mode="practice", start=-5, end=60, problems=None):
+        """Schedule as admin, then act as a regular user again. Times are minutes from now."""
+        now = utcnow()
+        role, self.user.role = self.user.role, UserRole.ADMIN
+        response = self.client.post("/contests", json={"title": mode, "mode": mode, "problems": problems or [self.pid],
+            "start": (now+timedelta(minutes=start)).isoformat()+"Z", "end": (now+timedelta(minutes=end)).isoformat()+"Z"})
+        self.user.role = role
+        return response
+
+    def move_contest(self, cid, start, end):
+        from app.models import Contest
+        row = self.db.get(Contest, UUID(cid))
+        row.start_time, row.end_time = utcnow()+timedelta(minutes=start), utcnow()+timedelta(minutes=end)
+        self.db.commit()
+
+    @patch("app.worker.execute_submission.delay")
+    @patch("app.worker.run_code_in_docker")
+    def test_contest_grades_pinned_revision(self, runner, delay):
+        from app.worker import execute_submission
+        cid = self.schedule().json()["id"]
+        problem = self.db.query(Problem).one()
+        problem.description, problem.time_limit = "Edited statement", 9
+        self.db.query(TestCase).filter_by(is_hidden=True).one().expected_output = "changed"
+        self.db.commit()
+        shown = self.client.get(f"/contests/{cid}/problems/{self.pid}").json()
+        self.assertEqual((shown["description"], shown["assistance"]), ("Echo input", True))
+        self.assertEqual([c["input_data"] for c in shown["test_cases"]], ["1"])
+        runner.return_value = {"status": "Accepted", "results": []}
+        body = {"code": "print(input())", "language": "python"}
+        for contest_id, expected in ((cid, ["1", "2"]), (None, ["1", "changed"])):
+            sid = self.client.post(self.path+"/submit", json=dict(body, contest_id=contest_id)).json()["submission_id"]
+            with patch("app.worker.SessionLocal", self.factory):
+                execute_submission.run(sid)
+            self.assertEqual([c.expected_output for c in runner.call_args.args[2]], expected)
+        self.assertEqual(runner.call_args.args[3], 9)
+
+    @patch("app.worker.execute_preview.apply_async")
+    @patch("app.worker.execute_submission.delay")
+    def test_rated_contest_hides_problem_and_assistance(self, delay, preview):
+        from app.models.problem import Difficulty
+        spare = Problem(title="Public", description="d", difficulty=Difficulty.EASY,
+                        test_cases=[TestCase(input_data="0", expected_output="0", is_hidden=False)])
+        self.db.add(spare)
+        self.db.commit()
+        cid = self.schedule("rated", start=30, end=90).json()["id"]
+        code = {"code": "print(input())", "language": "python"}
+        blocked = [("get", self.path, None), ("get", self.path+"/comments", None),
+                   ("post", self.path+"/comments", {"body": "answer"}), ("post", self.path+"/run", code),
+                   ("post", self.path+"/submit", code)] + [
+                   ("post", self.path+"/"+action, code) for action in ("mentor", "review", "debug", "explain", "complexity")]
+        def check_blocked():
+            for method, url, body in blocked:
+                response = getattr(self.client, method)(url, **({"json": body} if body else {}))
+                self.assertEqual(response.status_code, 404, url)
+            self.assertEqual([p["id"] for p in self.client.post("/problems/catalog", json={}).json()["items"]], [str(spare.id)])
+            self.assertEqual(self.client.get("/practice").json()["daily"]["id"], str(spare.id))
+            self.assertNotIn(self.pid, [r["id"] for r in self.client.get("/recommendations/").json()])
+        check_blocked()
+        self.assertEqual(self.client.get(f"/contests/{cid}/problems/{self.pid}").status_code, 404)
+        self.assertEqual(self.client.get("/contests").json()[0]["problems"], [])
+        # Live: reachable only through the contest, with assistance off.
+        self.move_contest(cid, -5, 60)
+        check_blocked()
+        shown = self.client.get(f"/contests/{cid}/problems/{self.pid}").json()
+        self.assertEqual((shown["mode"], shown["assistance"]), ("rated", False))
+        self.assertEqual(self.client.post(self.path+"/submit", json=dict(code, contest_id=cid)).status_code, 200)
+        self.assertEqual(self.client.post(self.path+"/run", json=dict(code, contest_id=cid)).status_code, 202)
+        self.assertIn("revision", preview.call_args.kwargs["kwargs"])
+        self.user.role = UserRole.ADMIN
+        self.assertEqual(self.client.get(self.path).status_code, 200)
+        self.user.role = UserRole.USER
+        # Finished: back in the public catalog.
+        self.move_contest(cid, -90, -30)
+        self.assertEqual(self.client.get(self.path).status_code, 200)
+        self.assertEqual(self.client.post(self.path+"/submit", json=dict(code, contest_id=cid)).status_code, 409)
+
+    def test_rated_contest_rules(self):
+        other = Problem(title="Other", description="d", difficulty="EASY",
+                        test_cases=[TestCase(input_data="0", expected_output="0")])
+        player = User(email="player@example.com", username="player", password_hash="unused", role=UserRole.USER)
+        self.db.add_all([other, player])
+        self.db.flush()
+        self.db.add(Submission(problem_id=UUID(self.pid), user_id=player.id, code="x", language="python",
+                               status="COMPLETED", verdict="Accepted"))
+        self.db.commit()
+        self.assertEqual(self.schedule("rated", start=30).status_code, 422)
+        self.assertEqual(self.schedule("practice").status_code, 201)
+        self.assertEqual(self.schedule("rated", start=30, problems=[str(other.id)]).status_code, 201)
+        self.assertEqual(self.schedule("rated", start=100, end=200, problems=[str(other.id)]).status_code, 422)
+        from app.models import ContestProblem
+        self.assertTrue(all(row.revision_id for row in self.db.query(ContestProblem)))
+
     def test_daily_challenge_is_stable(self):
         first = self.client.get("/practice").json()["daily"]["id"]
         for n in range(5):

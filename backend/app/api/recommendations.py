@@ -7,6 +7,7 @@ from app.models.user import User
 from app.models.problem import Problem
 from app.models.submission import Submission
 from app.api.deps import get_current_user
+from app.services.catalog import listed
 import xgboost as xgb
 import pandas as pd
 import os
@@ -43,7 +44,7 @@ def get_recommendations(db: Session = Depends(get_db), current_user: User = Depe
         .filter(Submission.user_id == current_user.id, Submission.verdict == 'Accepted').all()
     ]
     
-    unsolved_problems = db.query(Problem).options(selectinload(Problem.topics)).filter(~Problem.id.in_(solved_problem_ids), Problem.archived.is_(False), Problem.test_cases.any()).order_by(Problem.id).all()
+    unsolved_problems = db.query(Problem).options(selectinload(Problem.topics)).filter(~Problem.id.in_(solved_problem_ids), *listed()).order_by(Problem.id).all()
     
     if not unsolved_problems:
         return []

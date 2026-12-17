@@ -1,12 +1,40 @@
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import load_only, selectinload
 
-from app.models import Problem, ProblemTopic, Submission, Topic
+from app.models import Contest, ContestProblem, Problem, ProblemTopic, Submission, Topic
 from app.models.problem import Difficulty
+from app.models.user import UserRole
+
+
+def embargoed_ids():
+    """Problems reserved for a rated contest that has not finished yet.
+
+    They stay out of the public catalog, recommendations, the daily challenge and every
+    problem-scoped endpoint (statement, runs, AI coach, comments) until the contest ends.
+    Contestants reach them only through the contest-scoped endpoint while it is live.
+    """
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return select(ContestProblem.problem_id).join(Contest, Contest.id == ContestProblem.contest_id).where(
+        Contest.mode == "rated", Contest.end_time > now)
+
+
+def listed():
+    """Filter clauses for problems any signed-in user may browse and practice."""
+    return (Problem.archived.is_(False), Problem.test_cases.any(), Problem.id.not_in(embargoed_ids()))
+
+
+def require_open(db, problem_id, user):
+    """404 for non-admins when a problem is reserved for an unfinished rated contest."""
+    if user.role == UserRole.ADMIN:
+        return
+    if db.query(embargoed_ids().where(ContestProblem.problem_id == problem_id).exists()).scalar():
+        raise HTTPException(404, "Problem unavailable.")
 
 
 class Filters(BaseModel):
@@ -28,8 +56,7 @@ def catalog_query(db, user_id):
         Submission.problem_id).subquery()
     state = case((attempts.c.solved == 1, "SOLVED"),
                  (attempts.c.solved == 0, "ATTEMPTED"), else_="TODO").label("user_status")
-    query = db.query(Problem, state).outerjoin(attempts, attempts.c.problem_id == Problem.id).filter(
-        Problem.archived.is_(False), Problem.test_cases.any())
+    query = db.query(Problem, state).outerjoin(attempts, attempts.c.problem_id == Problem.id).filter(*listed())
     return query, state
 
 
@@ -46,7 +73,7 @@ def overview(db, user_id):
         case((state == "SOLVED", 1), else_=0))).group_by(Problem.difficulty)
     counts = {level.value: {"total": total, "solved": solved} for level,total,solved in stats}
     topics = db.query(Topic.name).join(ProblemTopic, Topic.id == ProblemTopic.topic_id).join(
-        Problem, Problem.id == ProblemTopic.problem_id).filter(Problem.archived.is_(False), Problem.test_cases.any()).distinct().order_by(Topic.name)
+        Problem, Problem.id == ProblemTopic.problem_id).filter(*listed()).distinct().order_by(Topic.name)
     return {"counts": counts, "topics": [name for name, in topics]}
 
 

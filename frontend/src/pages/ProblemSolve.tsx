@@ -11,6 +11,8 @@ import { generateBoilerplate } from "../utils/boilerplateGenerator";
 type Problem = {
   title:string; description:string; difficulty:string; time_limit:number; memory_limit:number;
   signature_schema?:Signature; test_cases:{id:string;input_data:string;expected_output:string}[];
+  // Set by the contest endpoint: rated contests turn off the AI coach and discussion.
+  assistance?:boolean;
 };
 type Case = {status:string; hidden?:boolean; error?:string; output?:string; expected?:string; runtime_ms?:number; memory_kb?:number};
 type Result = {status:string; results?:Case[]};
@@ -23,10 +25,12 @@ export default function ProblemSolve() {
   const {id} = useParams();
   const [query] = useSearchParams();
   const contest = query.get("contest");
-  return <Workspace key={id + String(contest)} path={"/problems/" + id} contest={contest}/>;
+  // Contest statements come from the revision pinned when the contest was scheduled.
+  const source = contest ? "/contests/" + contest + "/problems/" + id : "/problems/" + id;
+  return <Workspace key={id + String(contest)} path={"/problems/" + id} source={source} contest={contest}/>;
 }
 
-function Workspace({path,contest}:{path:string;contest:string|null}) {
+function Workspace({path,source,contest}:{path:string;source:string;contest:string|null}) {
   const [problem,setProblem] = useState<Problem>();
   const [error,setError] = useState("");
   const [lang,setLang] = useState("python");
@@ -65,7 +69,7 @@ function Workspace({path,contest}:{path:string;contest:string|null}) {
   useEffect(()=>{
     const controller = new AbortController();
     stop.current = controller;
-    api(path,undefined,controller.signal).then(setProblem).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    api(source,undefined,controller.signal).then(setProblem).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
     try {
       const saved:Record<string,string> = {};
       if(prefix) for(const language of Object.keys(languages)){
@@ -75,7 +79,7 @@ function Workspace({path,contest}:{path:string;contest:string|null}) {
       setDrafts(saved);
     } catch {setSave("Storage unavailable");}
     return ()=>controller.abort();
-  },[path,prefix]);
+  },[path,source,prefix]);
 
   useEffect(()=>{
     const controller = new AbortController();
@@ -180,7 +184,8 @@ function Workspace({path,contest}:{path:string;contest:string|null}) {
         onChange={v=>update(v??"")} options={{minimap:{enabled:false},fontSize:14,lineHeight:23,padding:{top:18},scrollBeyondLastLine:false,automaticLayout:true}}/></div>
       <div className="grip" onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))setHeight(Math.max(130,Math.min(window.innerHeight-e.clientY,window.innerHeight*.58)));}}/>
-      <div className="bar tabs">{panels.filter(([name])=>!contest||name!=="Interview").map(([name,Icon])=><button key={name} aria-pressed={panel===name} onClick={()=>{setPanel(name);setNotice("");}}><Icon/>{name}</button>)}<small role="status">{busy}</small></div>
+      {problem.assistance===false&&<p className="text-sm text-amber-300 px-3">Rated contest: the AI coach and discussion are off until the contest ends.</p>}
+      <div className="bar tabs">{panels.filter(([name])=>!(contest&&name==="Interview")&&!(problem.assistance===false&&(name==="Coach"||name==="Discuss"))).map(([name,Icon])=><button key={name} aria-pressed={panel===name} onClick={()=>{setPanel(name);setNotice("");}}><Icon/>{name}</button>)}<small role="status">{busy}</small></div>
       <div className="output" style={{height}}>
         {notice&&<p role="alert">{notice}</p>}
         {panel==="Console"&&<>
