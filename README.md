@@ -1,25 +1,72 @@
 # 🚀 AI-Powered Online Judge (LeetCode Clone)
 
+## Run the local deployment
+
+The local launcher uses dedicated PostgreSQL and Redis volumes and only listens on loopback. It does not migrate an existing development database. From the repository root in PowerShell, with Docker Desktop running Linux containers, Python 3.13 and Node 22 installed, use the following commands. Skip environment creation and installation when dependencies are already installed.
+
+```powershell
+python -m venv backend/venv
+backend/venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+npm.cmd ci --prefix frontend
+docker pull python:3.9-slim
+docker pull gcc:latest
+docker pull php:8.4-cli-bookworm
+docker pull ruby:3.4-slim-bookworm
+docker pull mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
+docker pull swift:6.1-jammy
+docker pull eclipse-temurin:17-jdk-jammy
+docker pull node:22-bookworm-slim
+docker pull rust:1.92-slim-bookworm
+Get-Content -Raw deploy/go.Dockerfile | docker build -t online-judge-go:1.25 -
+Get-Content -Raw deploy/typescript.Dockerfile | docker build -t online-judge-typescript:5.9.3 -
+Get-Content -Raw deploy/kotlin.Dockerfile | docker build -t online-judge-kotlin:2.2.21 -
+backend/venv/Scripts/python.exe deploy/local.py up --seed
+```
+
+Open [the local judge](http://127.0.0.1:18180) and register. The optional `--seed` flag adds three examples only to an empty problem catalog. The launcher builds the site with `VITE_API_URL=/api`, applies migrations and starts the API, a recovery process and a Celery worker with two execution threads. Use Ctrl+C in the launch terminal and then `backend/venv/Scripts/python.exe deploy/local.py stop` to stop the database services. Volumes persist. Do not run a separate Vite build into the same dist directory while serving the site.
+
+The launcher creates private credentials in `deploy/.env.local`. Keep this file out of Git and shared folders and retain it with your database. A new password file cannot sign in to a previously initialized database. PostgreSQL uses 55435, Redis uses 16380 and HTTP uses 18180. If Windows reserves the Redis port, set `JUDGE_REDIS_PORT` in `deploy/.env.local` to a free port before launching. The older development Compose setup below uses different ports. Check port 5433 for conflicts before using that setup.
+
+### Interview practice
+
+Open a practice problem, select Interview and choose 15, 30, 45 or 60 minutes. Write your plan, submit a solution and return to the panel for a follow-up question and feedback. A round is in memory for the current page. The timer allows overtime. Guided questions work offline. To enable AI, set `GROQ_API_KEY` in `backend/.env` and restart the launcher. A nonempty key in `deploy/.env.local` takes priority, followed by the process environment. Checking the interview AI option sends the problem title, verdict, code excerpt and responses to Groq. The separate Coach tools also use Groq. Hidden tests are excluded.
+
+### Deployment checks
+
+Run `backend/venv/Scripts/python.exe deploy/local.py check` to validate the configuration. For the isolated test below, build the site with the same API prefix and have Docker images postgres:15 and redis:7 available.
+
+```powershell
+$env:VITE_API_URL = "/api"
+npm.cmd run build --prefix frontend
+Set-Location backend
+venv/Scripts/python.exe preview_test.py
+```
+
+The preview uses temporary containers and a disposable account on port 18181. It runs 120 reads across six clients, four concurrent custom runs on one worker and a quota check. It shuts down after 20 minutes, or create the file `backend/venv/preview.stop` from the repository root to end it early. Do not enter personal data. The preview has no durable storage.
+
+The local deployment uses a two-megabyte body limit and Redis quotas per client IP per minute. Login and registration share 15 requests, Run and Submit share 20, AI actions share 10, comments allow 8 and test generation allows 4. This is a single-machine deployment. Keep it off the public internet. Use dedicated isolated execution infrastructure, TLS, independent monitoring and capacity testing before considering public access.
+
+
 An advanced, distributed code execution platform and competitive programming judge featuring real-time AI mentoring and Machine Learning-driven problem recommendations.
 
 ## ✨ Key Features
 
-* **Distributed Execution Engine**: Securely runs untrusted user code (C++, Java, Python) in isolated, ephemeral Docker containers to enforce strict Time Limit (TLE) and Memory Limit constraints.
+* **Distributed Execution Engine**: Securely runs untrusted user code (C17, C++17, Java 17, Python, JavaScript, Go, Rust, TypeScript, Kotlin, C#, PHP, Ruby, Swift) in isolated, ephemeral Docker containers to enforce strict Time Limit (TLE) and Memory Limit constraints.
 * **Asynchronous Task Queue**: Utilizes **Celery** and **Redis** as a message broker to handle high-volume concurrent code submissions without blocking the main API.
 * **AI Code Mentor (Groq LLM)**: Analyzes user submissions to provide real-time architectural feedback, Big-O complexity analysis, and automated code reviews.
 * **ML 'Learning Sweet-Spot' Recommender**: An **XGBoost** predictive pipeline that analyzes user success rates to recommend problems with an optimal 65% win-probability to maximize learning growth.
 * **Dynamic Admin Pipeline**: Complete administrative dashboard for creating problems, writing strict metadata schemas, and dynamically generating massive test-case outputs against optimal reference solutions.
 
-## 🛠️ Tech Stack
+## Technology stack
 
 * **Frontend**: React, TypeScript, Vite, Tailwind CSS, Monaco Editor
 * **Backend**: Python, FastAPI, SQLAlchemy, PostgreSQL
 * **Execution & Async**: Docker, Celery, Redis
 * **AI / ML**: XGBoost, Pandas, Groq API (LLM)
 
-## ⚙️ Local Setup & Installation
+## Development setup
 
-To run this project locally, you will need **Docker Desktop**, **Node.js**, and **Python 3.9+**.
+To run this project locally, you will need **Docker Desktop**, **Node.js**, and **Python 3.13 (tested locally)**.
 
 ### 1. Start the Databases (Docker)
 Ensure Docker is running, then spin up the PostgreSQL and Redis containers:
@@ -34,6 +81,8 @@ cd backend
 python -m venv venv
 # Windows: .\venv\Scripts\activate | Mac/Linux: source venv/bin/activate
 pip install -r requirements.txt
+# On a clean checkout, copy .env.example to .env and configure SECRET_KEY before startup.
+python -m alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -42,11 +91,12 @@ Open a **new** terminal, activate the same virtual environment, and start the wo
 ```bash
 cd backend
 # Windows: .\venv\Scripts\activate | Mac/Linux: source venv/bin/activate
-celery -A app.worker.celery_app worker --loglevel=info --pool=solo
+celery -A app.worker.celery_app worker --loglevel=info --pool=threads --concurrency=2
 ```
-*(Note: If you are on Mac/Linux, you can omit the `--pool=solo` flag)*
+The thread pool shares one build cache and one memory budget within the worker process.
 
 ### 4. Start the Frontend
+The API defaults to http://localhost:8000. Set `VITE_API_URL` in `frontend/.env.local` to change it.
 Open a **new** terminal, install the dependencies, and run the React app:
 ```bash
 cd frontend
@@ -55,4 +105,122 @@ npm run dev
 ```
 
 ## 🔒 Environment Variables
-Make sure to copy the `backend/.env.example` file to `backend/.env` and add your own `GROQ_API_KEY` to enable the AI Mentor features.
+Set a private `SECRET_KEY` shared by API processes. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without one, development sessions expire on process restart. Configure `GROQ_API_KEY` to enable AI features. The worker uses `REDIS_URL`.
+
+## Judge checks
+
+Run `python check_stack.py` from the backend directory to exercise Run and Submit for every registered language against temporary PostgreSQL and Redis containers. To target a subset, use `python check_stack.py --languages php ruby csharp swift`. Both commands require the corresponding local judge images.
+
+
+From the backend directory with the virtual environment active, run `python -m unittest -v` for unit tests. For container tests, start Docker Desktop with Linux containers. Pull the images below to avoid first-run delays. In PowerShell run
+
+```powershell
+docker pull python:3.9-slim
+docker pull gcc:latest
+docker pull php:8.4-cli-bookworm
+docker pull ruby:3.4-slim-bookworm
+docker pull mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
+docker pull swift:6.1-jammy
+docker pull eclipse-temurin:17-jdk-jammy
+docker pull node:22-bookworm-slim
+docker pull rust:1.92-slim-bookworm
+Get-Content -Raw ../deploy/go.Dockerfile | docker build -t online-judge-go:1.25 -
+Get-Content -Raw ../deploy/typescript.Dockerfile | docker build -t online-judge-typescript:5.9.3 -
+Get-Content -Raw ../deploy/kotlin.Dockerfile | docker build -t online-judge-kotlin:2.2.21 -
+$env:JUDGE_DOCKER_TESTS = "1"
+python -m unittest -v
+```
+
+The runner requires a local Docker daemon with access to the temporary directory. Each test runs separately. Compilation uses a 20-second, 512 MiB budget. Each output stream is limited to 64 KiB. Checker modules must define `check(input_data, user_output)` returning a boolean. Keep execution hosts isolated from sensitive workloads. This local configuration still needs deployment-level quotas and monitoring before public use.
+
+## Practice workspace and contests
+
+Apply migrations with `python -m alembic upgrade head` in the backend directory before restarting the API and worker. Both Run and Submit need Redis and a Celery worker. Run evaluates public samples or one custom standard input and keeps the result in Redis for ten minutes. Custom input has no official answer and reports Executed on success. Submit evaluates the complete suite and records history.
+
+### Live monitoring
+
+Sign in as an administrator and open **Admin → Performance**. The page polls `GET /admin/performance` every five seconds while visible. The local deployment reports one worker process and its execution threads. A missing worker heartbeat for 15 seconds or dispatcher heartbeat for 35 seconds marks that service offline. Redis outages leave database submission counts visible.
+
+For a read-only snapshot from the project root, run `backend/venv/Scripts/python.exe deploy/local.py status` with the local services running. This uses the launcher's local configuration without changing account roles or starting any services.
+
+The dashboard samples the latest 500 completed grading attempts within 15 minutes. Each retry counts separately. The bar chart uses one-minute intervals. Grading time includes container startup and compilation, and submission wait measures creation to first claim. Cache percentages exclude bypasses. Reserved memory shows requested container limits, not measured RAM usage. Redis holds only timing and operational fields for this monitor. Neither code nor test data is included.
+
+### Worker performance
+
+The local launcher reads these optional settings from `deploy/.env.local` or the process environment. Restart the launcher to apply changes.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `JUDGE_THREADS` | 2 | Concurrent preview and submission tasks, from 1 to 8 |
+| `JUDGE_MEMORY_MB` | 2048 | Combined container memory reservations per worker, from 2048 to 16384 MiB |
+| `JUDGE_CACHE_MB` | 64 | Build artifact budget per worker, from 0 (disabled) to 512 MiB |
+
+Allow additional memory for Docker, the database, Redis, the worker and admin reference generation. The budget applies to one process. A 2048 MiB case runs alone under the default budget. Each case still gets a fresh container and its own execution limits.
+
+Run and Submit reuse successful builds for the same account, generated source, runtime configuration and Docker image ID. The in-memory cache uses a 15-minute validity window, a 128-entry limit and a 16 MiB limit per build. Restarting the worker clears it. Python skips compilation. Ruby, PHP and JavaScript reuse successful syntax checks. Test inputs, answers and verdicts are never cached. The preview result includes `metrics.cache`, `metrics.build_ms` and `metrics.total_ms`. These wall times include container setup and exclude queue wait.
+
+To exercise simultaneous submissions with temporary services, run `python check_stack.py --languages cpp` from the backend directory with the virtual environment active. It checks that two distinct submissions enter the worker together, share one build and receive independent verdicts.
+
+### Problem versions and rejudging
+
+Submit saves the problem revision in the same transaction as the submission. Revisions contain the statement, difficulty, signature, limits, checker, comparison policy and ordered cases including visibility. Identical consecutive snapshots share a revision. Existing problems get their first version on the next edit or submission. History labels older submissions as Legacy. Run previews use the live problem.
+
+Open **Admin → Rejudge** and select a completed submission. **Replay original** uses the recorded problem version and local Docker image IDs. It checks fingerprints of the grading engine, generated source and runtime configuration. If those no longer match or the image is unavailable, the comparison fails explicitly. Images are recorded at execution time. Retain old images to allow replays. Nondeterministic programs and timing-sensitive verdicts can still differ.
+
+**Judge current version** snapshots the latest tests and settings at request time. This is the only comparison available for legacy submissions. Rejudges are audited, asynchronous and non-scoring. They never replace an official verdict. The dispatcher also recovers interrupted comparisons. Deleting a problem archives it and keeps history. Active or upcoming contests prevent archival. Admins can restore it with `POST /admin/problems/{problem_id}/restore`.
+
+Stop older workers and drain queued jobs before upgrading. A legacy job without a recorded revision cannot safely resume. The local launcher applies the additive migration on startup.
+
+### Submission recovery
+
+When running services manually, start `python -m app.dispatch` in a separate backend terminal with the same database and Redis settings. The local launcher starts it automatically. The dispatcher checks every ten seconds for missed deliveries and expired worker leases. Queued submissions are eligible for republication after two minutes. A worker renews its five-minute lease between cases on long runs. A stale worker cannot overwrite a newer verdict. Infrastructure errors allow up to three execution attempts. Run previews remain temporary.
+
+### Language support
+
+The solver, reference editor, request validation and worker share `backend/app/languages.json`. Keep that file available when building the frontend. Rebuild the site and restart both the worker and API after changing the registry. All thirteen runtimes use the problem's configured time and memory limits.
+
+C# uses .NET 8 and the built-in framework libraries. For function problems, write a public instance method on `Solution`. Standalone programs may use top-level statements.
+
+PHP 8.4 submissions start with `<?php`. For function problems, implement a public method on `Solution` and omit the closing tag. Return indexed arrays for lists. Ruby 3.4 uses a top-level method. Swift 6.1 uses a top-level function without external argument labels, for example `func pairSum(_ a: Int, _ b: Int) -> Int { a + b }`. Standalone programs in these languages read standard input directly.
+
+TypeScript 5.9 uses strict type checking and runs compiled CommonJS on Node.js 22. Node type definitions are included. Function problems use a typed top-level function such as `function pairSum(a: number, b: number): number { return a + b; }`.
+
+Kotlin 2.2 targets JVM 17. Use a top-level function such as `fun pairSum(a: Int, b: Int): Int = a + b`. Arrays use `IntArray` and `Array<String>`. Standalone programs use `fun main()` without a package declaration.
+
+For Go 1.25, use the generated function signature with standard-library imports above it. Function mode supplies `package main`. Standalone programs include their own package and main function. The local compiler image includes common standard-library packages. Each compilation copies those packages into a private temporary cache. Compilation can take up to 90 seconds, separate from execution time. A nil result slice is treated as an empty array.
+
+For Rust 1.92, use the 2024 edition and standard library. Function problems use `i32`, `bool`, `String`, `Vec<i32>` and `Vec<String>`. Standalone programs supply `fn main()`. Neither language downloads dependencies during judging.
+
+For JavaScript (Node.js 22), write a synchronous function with the displayed name and return the answer. Standalone programs use CommonJS and can read standard input with `require('node:fs').readFileSync(0, 'utf8')`. Syntax errors are detected before running cases.
+
+For C17, implement the function shown in the editor. The wrapper supplies `int`, `bool`, and three structs with a pointer named `data` and a `size_t` named `length`. An `OjString` contains UTF-8 bytes with a trailing zero excluded from the length. An `OjInts` contains integers and an `OjStrings` contains `OjString` values. Return an input buffer, static storage, or allocated memory that remains valid after the function returns. Standalone C programs provide their own `main`.
+
+For example, the sample problem Pair sum accepts these functions.
+
+```c
+int pairSum(int a, int b) { return a + b; }
+```
+
+```go
+func pairSum(a int, b int) int { return a + b }
+```
+
+```rust
+fn pairSum(a: i32, b: i32) -> i32 { a + b }
+```
+
+```javascript
+function pairSum(a, b) { return a + b; }
+```
+
+### Authoring function problems
+
+New admin problems use version 2. Enter one JSON argument array per test case on its own line. For an integer array and an integer target, use `[[2,7,11,15],9]`. For a single string use `["hello world"]`. For no arguments use `[]`. Use the same format for custom input. Integers are signed 32-bit values. Legacy function problems still read one argument per line. Standalone programs read standard input directly.
+
+Choose how many leading cases to make public. The default of zero keeps the entire batch hidden. Repeating identical inputs and outputs with the same visibility adds no duplicates. Conflicting output or visibility for an existing input rejects the batch.
+
+Drafts persist in browser local storage per account, language and problem. Clearing site data removes them. History shows your last 30 submissions for the current problem. Press Ctrl or Cmd + Enter to run, add Shift to submit, and use Escape to exit focus mode. Times include process startup and exclude container creation. Memory is the container peak when the host exposes it. The daily challenge and streak roll over at midnight UTC.
+
+Admins schedule public practice contests in the Contests tab. Only submissions made through the contest link during the event count. Each solved task earns 100 points once. Earlier failed attempts on solved tasks add 20 penalty minutes each. Ties share rank. Ratings begin at 1200 and use averaged pairwise Elo changes with K=32 after a contest ends. Standings and ratings reflect late judging results. Practice problems, coaching and discussions remain available, so these contests are intended for learning.
+
+For an isolated integration check, pull `postgres:15`, `redis:7` and `python:3.9-slim`, then run `python check_stack.py` in backend. It creates disposable containers on loopback ports and runs migrations, authentication, previews and submissions. Admin telemetry at `/admin/analytics` includes state counts and the oldest unfinished submission. Configure monitoring and rate limits before public deployment.

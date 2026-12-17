@@ -1,0 +1,47 @@
+name: Platform checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest -v
+      - run: python -m alembic upgrade head --sql > /dev/null
+      - run: |
+          docker pull postgres:15
+          docker pull redis:7
+          docker pull python:3.9-slim
+          docker pull gcc:latest
+          docker pull php:8.4-cli-bookworm
+          docker pull ruby:3.4-slim-bookworm
+          docker pull mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
+          docker pull swift:6.1-jammy
+          docker build -t online-judge-typescript:5.9.3 - < ../deploy/typescript.Dockerfile
+          docker build -t online-judge-kotlin:2.2.21 - < ../deploy/kotlin.Dockerfile
+          docker build -t online-judge-go:1.25 - < ../deploy/go.Dockerfile
+          docker pull rust:1.92-slim-bookworm
+          docker pull node:22-bookworm-slim
+          docker pull eclipse-temurin:17-jdk-jammy
+          JUDGE_DOCKER_TESTS=1 python -m unittest -v test_contract test_judge.DockerTests
+          python check_stack.py
