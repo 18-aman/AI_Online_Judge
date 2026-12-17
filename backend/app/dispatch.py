@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from app.core.database import SessionLocal
 from app.models.submission import Submission, Rejudge
+from app.services.contests import finalize_due
 from app.services.monitor import pulse
 from app.worker import MAX_ATTEMPTS, execute_submission, utcnow
 
@@ -46,6 +47,7 @@ if __name__ == "__main__":
     while True:
         try:
             recover_due()
+            finalize_due(SessionLocal)
             pulse("dispatcher")
         except Exception:
             logging.exception("Submission recovery failed")

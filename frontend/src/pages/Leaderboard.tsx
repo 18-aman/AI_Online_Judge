@@ -34,7 +34,7 @@ export default function Leaderboard() {
       
       <details className="border border-slate-700 p-4 mb-6 bg-slate-900 rounded-lg">
         <summary className="cursor-pointer">Contest ratings</summary>
-        <p className="text-sm text-slate-400 my-3">Players start at 1200. Finished rated contests with at least two players update ratings based on relative finish and opponent strength. Practice events never change ratings.</p>
+        <p className="text-sm text-slate-400 my-3">Players start at 1200. Rated contests with at least two players update ratings once their results are final based on relative finish and opponent strength. Practice events never change ratings.</p>
         {!ratings.length && <p>No rated contests yet.</p>}
         {ratings.map(r=><div key={r.username} className="flex justify-between border-t border-slate-700 py-2">
           <span>{r.username}</span><strong className="text-cyan-300">{r.rating}</strong></div>)}

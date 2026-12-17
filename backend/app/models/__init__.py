@@ -5,4 +5,4 @@ from app.models.problem import Problem, TestCase, Topic, ProblemTopic
 
 from app.models.submission import Submission, ProblemRevision, Rejudge
 
-from app.models.contest import Contest, ContestProblem, DailyChallenge
+from app.models.contest import Contest, ContestProblem, DailyChallenge, ContestResult, RatingChange, ContestAudit

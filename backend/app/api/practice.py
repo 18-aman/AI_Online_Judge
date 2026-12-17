@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_admin_user, get_current_user
 from app.core.database import get_db
-from app.models import Contest, ContestProblem, DailyChallenge, Submission, User, Problem, ProblemRevision, TestCase
+from app.models import (Contest, ContestProblem, ContestResult, DailyChallenge, Problem, ProblemRevision,
+                        RatingChange, Submission, TestCase, User)
 from app.models.comment import Comment
 from app.models.user import UserRole
 from app.services.catalog import embargoed_ids, listed, require_open
 from app.services.revisions import capture
+from app.services.contests import ALGORITHM, entries, outstanding, rate_field, standings, state  # noqa: F401 (rate_field re-exported)
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -115,50 +117,28 @@ def contests(db: Session = Depends(get_db)):
     rows = db.query(Contest).options(selectinload(Contest.problems).joinedload(ContestProblem.problem))
     return [{"id": c.id, "title": c.title, "start": c.start_time.isoformat()+"Z",
              "end": c.end_time.isoformat()+"Z", "mode": c.mode,
-             "state": "Upcoming" if now < c.start_time else "Live" if now < c.end_time else "Finished",
+             "state": state(c, now),
              "problems": [{"id": p.problem_id, "title": p.problem.title, "points": p.points}
                           for p in c.problems] if now >= c.start_time else []}
             for c in rows.order_by(Contest.start_time.desc())]
 
 
-def standings(contest, entries):
-    """Rank (user_id, username, problem_id, verdict, submitted_at) rows, oldest first.
-
-    Players are keyed by user ID so ratings follow the account, not the display name.
-    """
-    points = {p.problem_id: p.points for p in contest.problems}
-    players = {}
-    solved = set()
-    wrong = {}
-    for uid, name, problem, verdict, submitted in entries:
-        key = (uid, problem)
-        if problem not in points or key in solved:
-            continue
-        player = players.setdefault(uid, {"user_id": uid, "username": name, "score": 0, "penalty": 0})
-        if verdict != "Accepted":
-            wrong[key] = wrong.get(key, 0) + 1
-            continue
-        solved.add(key)
-        player["score"] += points[problem]
-        player["penalty"] += int((submitted-contest.start_time).total_seconds()//60) + 20*wrong.get(key, 0)
-    board = sorted(players.values(), key=lambda p: (-p["score"], p["penalty"], p["username"]))
-    for i, row in enumerate(board):
-        tied = i and (row["score"], row["penalty"]) == (board[i-1]["score"], board[i-1]["penalty"])
-        row["rank"] = board[i-1]["rank"] if tied else i+1
-    return board
-
-
 @router.get("/contests/{contest_id}/standings")
 def leaderboard(contest_id: UUID, db: Session = Depends(get_db)):
+    """Final standings come from the persisted snapshot; until then they are provisional."""
     contest = db.get(Contest, contest_id)
     if not contest:
         raise HTTPException(404, "Contest unavailable.")
-    entries = db.query(User.id, User.username, Submission.problem_id, Submission.verdict, Submission.created_at).join(
-        Submission, Submission.user_id == User.id).filter(
-        Submission.contest_id == contest_id, Submission.status == "COMPLETED",
-        Submission.created_at >= contest.start_time, Submission.created_at < contest.end_time
-    ).order_by(Submission.created_at, Submission.id)
-    return [{k: v for k, v in row.items() if k != "user_id"} for row in standings(contest, entries)]
+    status = state(contest)
+    if contest.finalized_at:
+        rows = db.query(ContestResult.rank, ContestResult.score, ContestResult.penalty, User.username).join(
+            User, User.id == ContestResult.user_id).filter(ContestResult.contest_id == contest_id).order_by(
+            ContestResult.rank, User.username)
+        return {"state": status, "final": True, "pending": 0, "rows": [dict(r._mapping) for r in rows]}
+    waiting = outstanding(db, contest)
+    board = standings(contest, entries(db, contest))
+    return {"state": status, "final": False, "pending": waiting["PENDING"] + waiting["RUNNING"],
+            "failed": waiting["FAILED"], "rows": [{k: v for k, v in row.items() if k != "user_id"} for row in board]}
 
 
 def daily_problem(db, today):
@@ -204,46 +184,12 @@ def practice(db: Session = Depends(get_db), user: User = Depends(get_current_use
     return {"streak": streak, "daily": {"id":daily.id, "title":daily.title, "done":done, "difficulty":daily.difficulty,
             "topics":[{"id":t.id,"name":t.name} for t in daily.topics]} if daily else None}
 
-def rate_field(board, ratings):
-    # Pairwise Elo, normalized so a single event can change a rating by at most 32.
-    if len(board) < 2:
-        return
-    updates = {}
-    for player in board:
-        key = player["user_id"]
-        rating = ratings.get(key, 1200)
-        delta = 0.0
-        for opponent in board:
-            if opponent is player:
-                continue
-            other = ratings.get(opponent["user_id"], 1200)
-            expected = 1 / (1 + 10 ** ((other - rating) / 400))
-            actual = 0.5 if player["rank"] == opponent["rank"] else float(player["rank"] < opponent["rank"])
-            delta += actual - expected
-        updates[key] = rating + round(32 * delta / (len(board) - 1))
-    ratings.update(updates)
-
-
 @router.get("/ratings")
 def ratings_table(db: Session = Depends(get_db)):
-    from collections import defaultdict
-    now = utcnow()
-    rated = (Contest.mode == "rated", Contest.end_time <= now)
-    events = db.query(Contest).options(selectinload(Contest.problems)).filter(
-        *rated).order_by(Contest.end_time, Contest.id)
-    entries = db.query(Submission.contest_id, User.id, User.username, Submission.problem_id,
-                       Submission.verdict, Submission.created_at).select_from(Submission).join(
-        User, User.id == Submission.user_id).join(Contest, Contest.id == Submission.contest_id).filter(
-        *rated, Submission.created_at >= Contest.start_time,
-        Submission.created_at < Contest.end_time, Submission.status == "COMPLETED"
-    ).order_by(Submission.created_at, Submission.id)
-    groups = defaultdict(list)
-    names = {}
-    for event_id, uid, name, *entry in entries:
-        groups[event_id].append((uid, name, *entry))
-        names[uid] = name
-    ratings = {}
-    for event in events:
-        rate_field(standings(event, groups[event.id]), ratings)
-    return [{"username": names[uid], "rating": score} for uid, score in
-            sorted(ratings.items(), key=lambda item: (-item[1], names[item[0]]))[:100]]
+    """Current ratings from the ledger: each player's latest finalized rated contest."""
+    latest = db.query(RatingChange.user_id, RatingChange.after, func.row_number().over(
+        partition_by=RatingChange.user_id, order_by=(Contest.end_time.desc(), Contest.id.desc())).label("n")).join(
+        Contest, Contest.id == RatingChange.contest_id).filter(RatingChange.algorithm == ALGORITHM).subquery()
+    rows = db.query(User.username, latest.c.after).join(latest, latest.c.user_id == User.id).filter(
+        latest.c.n == 1).order_by(latest.c.after.desc(), User.username).limit(100)
+    return [{"username": name, "rating": rating} for name, rating in rows]

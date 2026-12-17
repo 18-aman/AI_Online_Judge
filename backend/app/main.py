@@ -40,6 +40,8 @@ app.include_router(interview_router)
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(problems_router, prefix="/problems", tags=["problems"])
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
+from app.api.contest_admin import router as contest_admin_router
+app.include_router(contest_admin_router, prefix="/admin", tags=["admin"])
 app.include_router(leaderboard_router, prefix="/leaderboard", tags=["leaderboard"])
 app.include_router(recommendations_router, prefix="/recommendations", tags=["recommendations"])
 app.include_router(users_router, prefix="/users", tags=["users"])

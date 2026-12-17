@@ -236,6 +236,8 @@ class PracticeTests(unittest.TestCase):
             row.status, row.verdict = "COMPLETED", verdict
             self.db.commit()
         board = self.client.get("/contests/"+cid+"/standings").json()
+        self.assertEqual((board["state"], board["final"]), ("Live", False))
+        board = board["rows"]
         self.assertEqual(board[0]["score"],100)
         self.assertEqual(board[0]["penalty"],25)
         self.user.role = UserRole.ADMIN
@@ -247,7 +249,7 @@ class PracticeTests(unittest.TestCase):
         with patch("app.worker.SessionLocal",self.factory), patch("app.worker.run_code_in_docker",
                 return_value={"status":"Wrong Answer", "results":[]}):
             execute_submission.run(rid, True)
-        self.assertEqual(self.client.get("/contests/"+cid+"/standings").json(),board)
+        self.assertEqual(self.client.get("/contests/"+cid+"/standings").json()["rows"],board)
         self.user.role = UserRole.USER
         self.assertEqual(self.client.get("/practice").json()["streak"],1)
         self.assertEqual(len(self.client.get(self.path+"/history").json()),4)
@@ -288,17 +290,24 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual(ratings, {"sam":1216,"lee":1184})
         self.assertEqual(self.client.get("/ratings").json(), [])
 
-    def finished_event(self, mode, players):
+    def finalize_all(self):
+        from app.services.contests import finalize_due
+        done = finalize_due(self.factory)
+        self.db.expire_all()  # requests get fresh sessions; the shared test session must reload
+        return done
+
+    def finished_event(self, mode, players, hours_ago=1):
         """A finished contest where each (user, verdict) submitted once to the shared problem."""
         from app.models import Contest, ContestProblem
         now = utcnow()
-        event = Contest(title=mode, mode=mode, start_time=now-timedelta(hours=2), end_time=now-timedelta(hours=1),
+        event = Contest(title=mode, mode=mode, start_time=now-timedelta(hours=hours_ago+1),
+                        end_time=now-timedelta(hours=hours_ago),
                         problems=[ContestProblem(problem_id=UUID(self.pid), points=100)])
         self.db.add(event)
         self.db.flush()
-        for minute, (user, verdict) in enumerate(players):
+        for minute, (user, verdict, *status) in enumerate(players):
             self.db.add(Submission(problem_id=UUID(self.pid), user_id=user.id, contest_id=event.id, code="x",
-                                   language="python", status="COMPLETED", verdict=verdict,
+                                   language="python", status=(status or ["COMPLETED"])[0], verdict=verdict,
                                    created_at=event.start_time+timedelta(minutes=minute+1)))
         self.db.commit()
         return event
@@ -307,8 +316,11 @@ class PracticeTests(unittest.TestCase):
         rival = User(email="rival@example.com", username="rival", password_hash="unused")
         self.db.add(rival)
         self.finished_event("practice", [(self.user, "Accepted"), (rival, "Wrong Answer")])
+        self.finalize_all()
         self.assertEqual(self.client.get("/ratings").json(), [])
         event = self.finished_event("rated", [(rival, "Accepted"), (self.user, "Wrong Answer")])
+        self.assertEqual(self.client.get("/ratings").json(), [])
+        self.finalize_all()
         self.assertEqual(self.client.get("/ratings").json(),
                          [{"username":"rival","rating":1216}, {"username":"tester","rating":1184}])
         # Ratings follow the account: renaming a player keeps their history.
@@ -316,8 +328,100 @@ class PracticeTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.client.get("/ratings").json()[0], {"username":"renamed","rating":1216})
         board = self.client.get(f"/contests/{event.id}/standings").json()
-        self.assertEqual([r["username"] for r in board], ["renamed", "tester"])
-        self.assertNotIn("user_id", board[0])
+        self.assertTrue(board["final"])
+        self.assertEqual([r["username"] for r in board["rows"]], ["renamed", "tester"])
+        self.assertNotIn("user_id", board["rows"][0])
+
+    def players(self, *names):
+        rows = [User(email=n+"@example.com", username=n, password_hash="unused", role=UserRole.USER) for n in names]
+        self.db.add_all(rows)
+        self.db.flush()
+        return rows
+
+    def test_finalization_waits_and_runs_once(self):
+        from app.models import ContestResult, RatingChange
+        a, b = self.players("ana", "bo")
+        event = self.finished_event("rated", [(a, "Accepted"), (b, None, "PENDING")])
+        self.assertEqual(self.finalize_all(), [])
+        board = self.client.get(f"/contests/{event.id}/standings").json()
+        self.assertEqual((board["state"], board["final"], board["pending"]), ("Awaiting results", False, 1))
+        # The late judgment is counted once it lands.
+        late = self.db.query(Submission).filter_by(status="PENDING").one()
+        late.status, late.verdict = "COMPLETED", "Accepted"
+        self.db.commit()
+        self.assertEqual(self.finalize_all(), [event.id])
+        self.assertEqual(self.finalize_all(), [])
+        from app.services.contests import finalize
+        with self.factory() as db:
+            finalize(db, event.id)
+            db.commit()
+        self.assertEqual(self.db.query(ContestResult).count(), 2)
+        self.assertEqual(self.db.query(RatingChange).count(), 2)
+        self.assertEqual(self.client.get("/contests").json()[0]["state"], "Final")
+
+    def test_failed_grading_blocks_until_retried_or_forced(self):
+        from app.models import ContestAudit
+        a, b = self.players("ana", "bo")
+        event = self.finished_event("practice", [(a, "Accepted"), (b, "Internal Judge Error", "FAILED")])
+        self.assertEqual(self.finalize_all(), [])
+        url = f"/admin/contests/{event.id}/finalize"
+        self.assertEqual(self.client.post(url, json={"force": True}).status_code, 403)
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        self.assertEqual(self.client.post(url, json={}).status_code, 409)
+        failed = self.db.query(Submission).filter_by(status="FAILED").one()
+        retry = f"/admin/submissions/{failed.id}/retry"
+        self.assertEqual(self.client.post(retry).status_code, 202)
+        self.assertEqual(self.client.post(retry).status_code, 409)
+        self.db.refresh(failed)
+        self.assertEqual((failed.status, failed.attempts, failed.verdict), ("PENDING", 0, None))
+        self.assertEqual(self.client.post(url, json={"force": True}).status_code, 409)  # pending never forces
+        failed.status, failed.verdict = "FAILED", "Internal Judge Error"
+        self.db.commit()
+        self.assertEqual(self.client.post(url, json={"force": True}).json()["state"], "Final")
+        audit = self.client.get(f"/admin/contests/{event.id}/audit").json()
+        self.assertEqual(audit[0]["action"], "force-finalize")
+        self.assertEqual(self.db.query(ContestAudit).count(), 1)
+
+    def test_rated_contests_finalize_in_order(self):
+        a, b = self.players("ana", "bo")
+        first = self.finished_event("rated", [(a, "Accepted"), (b, None, "RUNNING")], hours_ago=5)
+        second = self.finished_event("rated", [(b, "Accepted"), (a, "Wrong Answer")], hours_ago=1)
+        self.assertEqual(self.finalize_all(), [])
+        self.db.query(Submission).filter_by(status="RUNNING").update({"status": "COMPLETED", "verdict": "Wrong Answer"})
+        self.db.commit()
+        self.assertEqual(self.finalize_all(), [first.id, second.id])
+        # ana: 1216 after the first, then loses to bo (1184): expected score 0.546, so -17.
+        self.assertEqual({r["username"]: r["rating"] for r in self.client.get("/ratings").json()},
+                         {"ana": 1199, "bo": 1201})
+
+    @patch("app.worker.execute_submission.delay")
+    def test_correction_replays_later_ratings(self, delay):
+        from app.models import Rejudge
+        a, b = self.players("ana", "bo")
+        first = self.finished_event("rated", [(a, "Accepted"), (b, "Wrong Answer")], hours_ago=5)
+        self.finished_event("rated", [(b, "Accepted"), (a, "Wrong Answer")], hours_ago=1)
+        self.finalize_all()
+        before = self.client.get("/ratings").json()
+        self.user.role = UserRole.ADMIN
+        self.assertEqual(self.client.post(f"/admin/contests/{first.id}/rejudge", json={}).json()["queued"], 2)
+        url = f"/admin/contests/{first.id}/corrections"
+        self.assertEqual(self.client.post(url, json={"reason": "Test 2 was wrong"}).status_code, 409)
+        # The bad test is fixed: bo's attempt is accepted and ana's is not.
+        for row in self.db.query(Rejudge):
+            sub = self.db.get(Submission, row.submission_id)
+            row.status, row.verdict = "COMPLETED", "Accepted" if sub.user_id == b.id else "Wrong Answer"
+        self.db.commit()
+        self.assertEqual(self.client.post(url, json={"reason": "short"}).status_code, 422)
+        self.assertEqual(self.client.post(url, json={"reason": "Test 2 had the wrong answer"}).status_code, 200)
+        board = self.client.get(f"/contests/{first.id}/standings").json()["rows"]
+        self.assertEqual([r["username"] for r in board], ["bo", "ana"])
+        after = {r["username"]: r["rating"] for r in self.client.get("/ratings").json()}
+        self.assertNotEqual(after, {r["username"]: r["rating"] for r in before})
+        self.assertEqual(after, {"ana": 1169, "bo": 1231})  # bo wins both: 1216, then +15
+        audit = self.client.get(f"/admin/contests/{first.id}/audit").json()[0]
+        self.assertEqual((audit["action"], len(audit["changes"]["ratings"])), ("correction", 2))
+        self.assertEqual(self.db.query(Submission).filter_by(verdict="Accepted").count(), 2)  # official verdicts untouched
 
     def test_contest_mode_rules(self):
         now = utcnow()
