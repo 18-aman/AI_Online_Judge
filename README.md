@@ -8,8 +8,8 @@ The local launcher uses dedicated PostgreSQL and Redis volumes and only listens 
 python -m venv backend/venv
 backend/venv/Scripts/python.exe -m pip install -r backend/requirements.txt
 npm.cmd ci --prefix frontend
-docker pull python:3.9-slim
-docker pull gcc:latest
+docker pull python:3.13-slim
+docker pull gcc:16.2.0
 docker pull php:8.4-cli-bookworm
 docker pull ruby:3.4-slim-bookworm
 docker pull mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
@@ -115,8 +115,8 @@ Run `python check_stack.py` from the backend directory to exercise Run and Submi
 From the backend directory with the virtual environment active, run `python -m unittest -v` for unit tests. For container tests, start Docker Desktop with Linux containers. Pull the images below to avoid first-run delays. In PowerShell run
 
 ```powershell
-docker pull python:3.9-slim
-docker pull gcc:latest
+docker pull python:3.13-slim
+docker pull gcc:16.2.0
 docker pull php:8.4-cli-bookworm
 docker pull ruby:3.4-slim-bookworm
 docker pull mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
@@ -136,6 +136,16 @@ The runner requires a local Docker daemon with access to the temporary directory
 ## Practice workspace and contests
 
 Apply migrations with `python -m alembic upgrade head` in the backend directory before restarting the API and worker. Both Run and Submit need Redis and a Celery worker. Run evaluates public samples or one custom standard input and keeps the result in Redis for ten minutes. Custom input has no official answer and reports Executed on success. Submit evaluates the complete suite and records history.
+
+### Contest modes, results and ratings
+
+- **Practice** events (the default) never change ratings. The AI coach and discussion stay available.
+- **Rated** contests must be scheduled before they start. Their problems are hidden from players (catalog, recommendations, daily challenge, every problem endpoint, AI coach and comments) until the contest ends; contestants reach them only through the contest while it is live. A problem already submitted to by a player, or reserved by another unfinished rated contest, is rejected. Create rated-contest problems as **drafts** (Admin › Create › "Keep as draft") so players never see them early, and publish them afterwards.
+- Scheduling pins every contest problem to its current revision. Contest runs, submissions and the contest statement use that revision, so editing a problem later never changes contest grading.
+
+Results move through Upcoming → Live → Awaiting results → Final. The dispatcher finalizes a contest once it has ended and every contest submission has a verdict, writing a results snapshot and, for rated contests, one rating change per player (algorithm `elo-pairwise-v1`). Finalization happens once; rated contests finalize in chronological order. `/ratings` reads that ledger. Submissions that failed for infrastructure reasons block finalization: retry them (`POST /admin/submissions/{id}/retry`) or finalize with force from the contest page, which is recorded in the audit log.
+
+To correct a finalized contest after fixing a bad test: on the contest page open *Results administration*, choose **Rejudge all** (non-scoring), wait for the rejudges to finish, then **Apply rejudged verdicts** with a reason. The correction recomputes that contest and replays the ratings of every later rated contest in one transaction. Official submission verdicts never change, and each correction keeps its before/after results in the audit log.
 
 ### Live monitoring
 
@@ -174,6 +184,23 @@ Stop older workers and drain queued jobs before upgrading. A legacy job without 
 ### Submission recovery
 
 When running services manually, start `python -m app.dispatch` in a separate backend terminal with the same database and Redis settings. The local launcher starts it automatically. The dispatcher checks every ten seconds for missed deliveries and expired worker leases. Queued submissions are eligible for republication after two minutes. A worker renews its five-minute lease between cases on long runs. A stale worker cannot overwrite a newer verdict. Infrastructure errors allow up to three execution attempts. Run previews remain temporary.
+
+### Readiness, backups and restore
+
+`GET /health` is liveness (the API process answers). `GET /ready` returns 503 until PostgreSQL, Redis, a worker and the dispatcher are all available, with one flag per dependency. The worker and dispatcher count as ready while their heartbeats are fresh, so a stopped process shows up within a minute.
+
+Back up the database from its running container and prove the backup restores before relying on it:
+
+```powershell
+python deploy/backup.py backup --container <postgres-container> --out judge.dump
+python deploy/backup.py verify judge.dump --compare <postgres-container>
+```
+
+`backup` only reads from the source (pg_dump). `verify` restores into a disposable `postgres:15` container with no network, prints row counts for problem revisions, submissions, rejudges, contest results, the rating ledger and the audit log, and with `--compare` checks them against the live database. Pass `--user`/`--db` if your database is not `judge`/`judge` (the older Compose setup uses `admin`/`online_judge`). Keep backups outside the repository and OneDrive-synced folders, alongside `deploy/.env.local`.
+
+To recover after a crash: start PostgreSQL and Redis, run `python -m alembic upgrade head`, then start the API, worker and dispatcher. The dispatcher republishes queued submissions and reclaims expired leases, then finalizes any contest whose judgments are complete.
+
+Runner images are pinned (for example `gcc:16.2.0`, `python:3.13-slim`) and each grading records the image ID. Replaying a submission in *original* mode reports "Runner version changed" or "Runner image unavailable" instead of grading on a different runtime; use *current* mode to rejudge on today's runtime.
 
 ### Language support
 
@@ -223,4 +250,4 @@ Drafts persist in browser local storage per account, language and problem. Clear
 
 Admins schedule public practice contests in the Contests tab. Only submissions made through the contest link during the event count. Each solved task earns 100 points once. Earlier failed attempts on solved tasks add 20 penalty minutes each. Ties share rank. Ratings begin at 1200 and use averaged pairwise Elo changes with K=32 after a contest ends. Standings and ratings reflect late judging results. Practice problems, coaching and discussions remain available, so these contests are intended for learning.
 
-For an isolated integration check, pull `postgres:15`, `redis:7` and `python:3.9-slim`, then run `python check_stack.py` in backend. It creates disposable containers on loopback ports and runs migrations, authentication, previews and submissions. Admin telemetry at `/admin/analytics` includes state counts and the oldest unfinished submission. Configure monitoring and rate limits before public deployment.
+For an isolated integration check, pull `postgres:15`, `redis:7` and `python:3.13-slim`, then run `python check_stack.py` in backend. It creates disposable containers on loopback ports and runs migrations, authentication, previews and submissions. Admin telemetry at `/admin/analytics` includes state counts and the oldest unfinished submission. Configure monitoring and rate limits before public deployment.

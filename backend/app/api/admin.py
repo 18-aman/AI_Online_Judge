@@ -87,7 +87,7 @@ def generate_testcases(problem_id: uuid.UUID, request: GenerateTestCasesRequest,
 def admin_problems(db: Session = Depends(get_db)):
     return [{"id": p.id, "title": p.title, "difficulty": p.difficulty,
              "signature_schema": p.signature_schema, "has_custom_checker": p.has_custom_checker,
-             "checker_code": p.checker_code} for p in db.query(Problem).filter_by(archived=False).order_by(Problem.title)]
+             "checker_code": p.checker_code, "published": p.published} for p in db.query(Problem).filter_by(archived=False).order_by(Problem.title)]
 
 
 class UpdateCheckerRequest(BaseModel):
@@ -118,6 +118,7 @@ class CreateProblemRequest(BaseModel):
     time_limit: float = Field(default=1.0, gt=0, le=60)
     memory_limit: int = Field(default=256, ge=6, le=2048)
     signature_schema: dict | None = None
+    published: bool = True
 
     @field_validator("signature_schema")
     @classmethod
@@ -132,7 +133,8 @@ def create_problem(request: CreateProblemRequest, db: Session = Depends(get_db))
         difficulty=request.difficulty,
         time_limit=request.time_limit,
         memory_limit=request.memory_limit,
-        signature_schema=request.signature_schema
+        signature_schema=request.signature_schema,
+        published=request.published,
     )
     db.add(prob)
     db.flush()
@@ -188,6 +190,19 @@ def update_problem(problem_id: uuid.UUID, request: ProblemUpdateRequest, db: Ses
     capture(db, problem_id, required=False)
     db.commit()
     return {"message": "Problem updated successfully"}
+
+class VisibilityRequest(BaseModel):
+    published: bool
+
+
+@router.put("/problems/{problem_id}/visibility")
+def set_visibility(problem_id: uuid.UUID, request: VisibilityRequest, db: Session = Depends(get_db)):
+    """Publish a draft, or return a problem to draft. Not grading data, so no new revision."""
+    if not db.query(Problem).filter_by(id=problem_id).update({"published": request.published}):
+        raise HTTPException(404, "Problem not found")
+    db.commit()
+    return {"id": problem_id, "published": request.published}
+
 
 @router.delete("/problems/{problem_id}")
 def delete_problem(problem_id: uuid.UUID, db: Session = Depends(get_db)):

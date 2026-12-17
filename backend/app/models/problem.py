@@ -26,6 +26,9 @@ class Problem(Base):
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     archived = Column(Boolean, nullable=False, server_default="false", default=False)
+    # Drafts are hidden from players (catalog and problem endpoints) until an admin publishes them,
+    # so a problem can be prepared for a rated contest without being seen first.
+    published = Column(Boolean, nullable=False, server_default="true", default=True)
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
     difficulty = Column(Enum(Difficulty), nullable=False)

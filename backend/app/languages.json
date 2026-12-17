@@ -1,7 +1,7 @@
 {
   "python": {
     "label": "Python",
-    "image": "python:3.9-slim",
+    "image": "python:3.13-slim",
     "file": "solution.py",
     "build": null,
     "run": "python -B solution.py",
@@ -18,7 +18,7 @@
   },
   "cpp": {
     "label": "C++",
-    "image": "gcc:latest",
+    "image": "gcc:16.2.0",
     "file": "solution.cpp",
     "build": "g++ -std=c++17 solution.cpp -o solution",
     "run": "./solution",
@@ -54,7 +54,7 @@
   },
   "c": {
     "label": "C (C17)",
-    "image": "gcc:latest",
+    "image": "gcc:16.2.0",
     "file": "solution.c",
     "build": "gcc -std=c17 -O2 solution.c -o solution -lm",
     "run": "./solution",

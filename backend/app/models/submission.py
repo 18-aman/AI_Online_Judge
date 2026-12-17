@@ -41,7 +41,9 @@ class Submission(GradingJob, Base):
     language = Column(String, nullable=False)
     code = Column(Text, nullable=False)
 
-    __table_args__ = (Index("ix_submission_dispatch", "status", "next_dispatch_at"),)
+    __table_args__ = (Index("ix_submission_dispatch", "status", "next_dispatch_at"),
+                      # Created by migration fee01254fabc; declared here so autogenerate stays in sync.
+                      Index("ix_user_history", "user_id", "problem_id", "created_at"))
     problem = relationship("Problem")
 
 

@@ -423,6 +423,45 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual((audit["action"], len(audit["changes"]["ratings"])), ("correction", 2))
         self.assertEqual(self.db.query(Submission).filter_by(verdict="Accepted").count(), 2)  # official verdicts untouched
 
+    def test_draft_problems_are_hidden_until_published(self):
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        body = {"title": "Secret", "description": "d", "difficulty": "EASY", "topics": "", "published": False}
+        pid = self.client.post("/admin/problems/", json=body).json()["id"]
+        self.db.add(TestCase(problem_id=UUID(pid), input_data="1", expected_output="1", is_hidden=False))
+        self.db.commit()
+        self.assertFalse(next(p for p in self.client.get("/admin/problems/").json() if p["id"] == pid)["published"])
+        self.assertEqual(self.client.get("/problems/"+pid).status_code, 200)  # admins can still prepare it
+        self.user.role = UserRole.USER
+        self.db.commit()
+        self.assertEqual(self.client.get("/problems/"+pid).status_code, 404)
+        self.assertEqual(self.client.post("/problems/"+pid+"/mentor", json={"code": "x", "language": "python"}).status_code, 404)
+        self.assertNotIn(pid, [p["id"] for p in self.client.post("/problems/catalog", json={}).json()["items"]])
+        self.assertEqual(self.client.put(f"/admin/problems/{pid}/visibility", json={"published": True}).status_code, 403)
+        # A draft can still be scheduled into a rated contest and used there.
+        cid = self.schedule("rated", start=30, problems=[pid]).json()["id"]
+        self.move_contest(cid, -5, 60)
+        self.assertEqual(self.client.get(f"/contests/{cid}/problems/{pid}").json()["title"], "Secret")
+        self.user.role = UserRole.ADMIN
+        self.db.commit()
+        self.client.put(f"/admin/problems/{pid}/visibility", json={"published": True}).raise_for_status()
+        self.move_contest(cid, -90, -30)
+        self.user.role = UserRole.USER
+        self.db.commit()
+        self.assertEqual(self.client.get("/problems/"+pid).status_code, 200)
+
+    def test_readiness_reports_each_dependency(self):
+        from redis import ConnectionError as RedisConnectionError
+        with patch("app.services.monitor.connection", side_effect=RedisConnectionError()):
+            response = self.client.get("/ready")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["checks"], {"database": True, "redis": False, "worker": False, "dispatcher": False})
+        with patch("app.services.monitor.connection") as redis:
+            redis.return_value.exists.return_value = 1
+            response = self.client.get("/ready")
+        self.assertEqual((response.status_code, response.json()["ready"]), (200, True))
+        self.assertEqual(self.client.get("/health").status_code, 200)
+
     def test_contest_mode_rules(self):
         now = utcnow()
         self.user.role = UserRole.ADMIN

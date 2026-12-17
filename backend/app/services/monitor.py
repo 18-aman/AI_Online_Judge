@@ -88,3 +88,27 @@ def snapshot(db):
                 "recent": summarize([json.loads(s) for s in samples], int(now.timestamp()))}
     except RedisError:
         return {**data, "redis": False, "worker": None, "dispatcher": None, "queue": None, "recent": None}
+
+
+def readiness(db):
+    """Per-dependency readiness. Liveness stays at /health; this answers "can we judge work?".
+
+    The worker and dispatcher are ready only while their heartbeat keys are fresh
+    (15 s and 35 s expiry), so a stopped process turns readiness off within a minute.
+    """
+    from sqlalchemy import text
+    checks = {"database": False, "redis": False, "worker": False, "dispatcher": False}
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = True
+    except Exception:
+        db.rollback()
+    try:
+        redis = connection()
+        redis.ping()
+        checks["redis"] = True
+        checks["worker"] = bool(redis.exists(PREFIX + "worker"))
+        checks["dispatcher"] = bool(redis.exists(PREFIX + "dispatcher"))
+    except RedisError:
+        pass
+    return checks

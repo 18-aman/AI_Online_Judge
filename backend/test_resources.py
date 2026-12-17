@@ -6,6 +6,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.languages import LANGUAGES
 from app.services.judge import run_code_in_docker
 from app.services.resources import BuildCache, MemoryBudget
 
@@ -86,7 +87,7 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(run(code="two")["metrics"]["cache"], "miss")
         expected_image = image.id = "sha256:second"
         self.assertEqual(run()["metrics"]["cache"], "miss")
-        expected_image = "gcc:latest"
+        expected_image = LANGUAGES["cpp"]["image"]
         self.assertEqual(run(None)["metrics"]["cache"], "bypass")
         expected_image = image.id
         for _ in range(2):

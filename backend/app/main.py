@@ -49,3 +49,17 @@ app.include_router(users_router, prefix="/users", tags=["users"])
 @app.get("/health")
 def health_check():
     return {"status": "ok", "message": "API is running"}
+
+
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+
+
+@app.get("/ready")
+def readiness_check(db: Session = Depends(get_db)):
+    """503 until PostgreSQL, Redis, a worker and the dispatcher are all available."""
+    from app.services.monitor import readiness
+    checks = readiness(db)
+    ready = all(checks.values())
+    return JSONResponse({"ready": ready, "checks": checks}, status_code=200 if ready else 503)

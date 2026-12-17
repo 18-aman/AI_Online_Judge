@@ -26,14 +26,15 @@ def embargoed_ids():
 
 def listed():
     """Filter clauses for problems any signed-in user may browse and practice."""
-    return (Problem.archived.is_(False), Problem.test_cases.any(), Problem.id.not_in(embargoed_ids()))
+    return (Problem.archived.is_(False), Problem.published.is_(True), Problem.test_cases.any(),
+            Problem.id.not_in(embargoed_ids()))
 
 
 def require_open(db, problem_id, user):
-    """404 for non-admins when a problem is reserved for an unfinished rated contest."""
+    """404 for non-admins when a problem is a draft or reserved for an unfinished rated contest."""
     if user.role == UserRole.ADMIN:
         return
-    if db.query(embargoed_ids().where(ContestProblem.problem_id == problem_id).exists()).scalar():
+    if db.query(Problem.id).filter(Problem.id == problem_id, Problem.published.is_(False)).first() or             db.query(embargoed_ids().where(ContestProblem.problem_id == problem_id).exists()).scalar():
         raise HTTPException(404, "Problem unavailable.")
 
 

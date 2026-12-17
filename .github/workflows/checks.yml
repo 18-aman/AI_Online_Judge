@@ -58,7 +58,7 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Pull service and runner images
         run: |
-          for image in postgres:15 redis:7 python:3.9-slim gcc:latest php:8.4-cli-bookworm \
+          for image in postgres:15 redis:7 python:3.13-slim gcc:16.2.0 php:8.4-cli-bookworm \
             ruby:3.4-slim-bookworm mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim swift:6.1-jammy \
             rust:1.92-slim-bookworm node:22-bookworm-slim eclipse-temurin:17-jdk-jammy; do
             echo "::group::$image"

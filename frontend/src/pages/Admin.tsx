@@ -10,6 +10,7 @@ interface Problem {
   title: string;
   difficulty: string;
   signature_schema?: Signature;
+  published?: boolean;
 }
 
 import Performance from "./Performance";
@@ -41,6 +42,7 @@ export default function Admin() {
   const [newTimeLimit, setNewTimeLimit] = useState(1.0);
   const [newMemoryLimit, setNewMemoryLimit] = useState(256);
   const [isCreating, setIsCreating] = useState(false);
+  const [newDraft, setNewDraft] = useState(false);
   const [signatureSchema, setSignatureSchema] = useState({
     function_name: "solve",
     return_type: "integer",
@@ -82,7 +84,8 @@ export default function Admin() {
                 topics: newTopics,
                 time_limit: newTimeLimit,
                 memory_limit: newMemoryLimit,
-                signature_schema: {...signatureSchema,io_version:2}
+                signature_schema: {...signatureSchema,io_version:2},
+                published: !newDraft
             })
         });
         const data = await response.json();
@@ -95,7 +98,7 @@ export default function Admin() {
         setProblems(pData);
         
         // Reset form & go to testcases
-        setNewTitle(""); setNewDescription(""); setNewTopics("");
+        setNewTitle(""); setNewDescription(""); setNewTopics(""); setNewDraft(false);
         setSignatureSchema({ function_name: "solve", return_type: "integer", parameters: [] });
         setActiveTab('testcases');
         handleProblemChange(data.id, pData);
@@ -104,6 +107,18 @@ export default function Admin() {
     } finally {
         setIsCreating(false);
     }
+  };
+
+  const togglePublished = async () => {
+    const current = problems.find(p => p.id === selectedProblem);
+    if (!current) return;
+    const published = current.published === false;
+    const response = await fetch(`${API_URL}/admin/problems/${selectedProblem}/visibility`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({ published })
+    });
+    if (!response.ok) { alert("Could not change visibility."); return; }
+    setProblems(prev => prev.map(p => p.id === selectedProblem ? { ...p, published } : p));
   };
 
   const handleProblemChange = (id: string, problemList = problems) => {
@@ -324,6 +339,10 @@ export default function Admin() {
                 <label className="block text-sm font-semibold mb-1">Description (Markdown Supported)</label>
                 <textarea value={newDescription} onChange={e => setNewDescription(e.target.value)} className="w-full h-64 bg-gray-800 border border-gray-700 rounded p-3 font-mono text-sm focus:outline-none focus:border-purple-500" placeholder="Write problem description here..."></textarea>
               </div>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={newDraft} onChange={e => setNewDraft(e.target.checked)} />
+                Keep as draft: hidden from players until published (use this for rated-contest problems)
+              </label>
               <button 
                 onClick={handleCreateProblem}
                 disabled={isCreating || !newTitle.trim() || !newDescription.trim()}
@@ -349,9 +368,12 @@ export default function Admin() {
                   onChange={e => handleProblemChange(e.target.value)}
                 >
                   {problems.map(p => (
-                    <option key={p.id} value={p.id}>{p.title} ({p.difficulty})</option>
+                    <option key={p.id} value={p.id}>{p.title} ({p.difficulty}){p.published === false ? " · draft" : ""}</option>
                   ))}
                 </select>
+                {selectedProblem && <button className="mt-2 text-sm text-purple-300" onClick={togglePublished}>
+                  {problems.find(p => p.id === selectedProblem)?.published === false ? "Publish to players" : "Return to draft"}
+                </button>}
               </div>
 
               <div className="mb-4">
