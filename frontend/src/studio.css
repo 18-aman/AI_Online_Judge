@@ -1,0 +1,38 @@
+.studio,.events {color:#dbe4f0; font-size:14px; line-height:1.65}
+.studio {display:grid;grid-template-columns:minmax(0, 41fr) minmax(0,59fr);height:calc(100dvh - 65px);background:#0b101a;gap:2px}
+.studio.focus {position:fixed;inset:0;height:100dvh;z-index:40;display:block}
+.studio article {overflow:auto;padding:clamp(18px,3vw,44px);background:#101622}
+.studio .desk {container-type:inline-size;display:flex;flex-direction:column;min-height:0;height:100%;background:#111927}
+.studio .bar {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-bottom:1px solid #2c384a}
+.studio article section,.studio .output section,.events section,.events details {border:1px solid #2a394d;border-radius:12px;background:#151f30;padding:16px;margin:16px 0;overflow-wrap:anywhere}
+.studio section .bar {padding:0 0 10px;justify-content:space-between;margin-bottom:10px}
+:is(.studio .bar,.studio .output,.studio article,.events) :is(button,select,input,textarea) {border:1px solid #344157;border-radius:7px;background:#1d293b;padding:6px 11px;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:#dce7f8}
+:is(.studio .bar,.studio .output,.studio article,.events) button:hover {background:#324764}
+:is(.studio,.events) button:disabled {opacity:.55;cursor:wait}
+:is(.studio,.events) button[aria-pressed=true] {background:#17364b;color:#82e2fa;border-color:#37748b}
+:is(.studio,.events) button.primary {background:#57e2b3;color:#062d26;font-weight:700}
+.studio button svg {height:15px;width:15px}
+.studio .output {overflow:auto;overflow-wrap:anywhere;flex-shrink:0;padding:12px 18px;max-height:55vh}
+.studio .grip {height:8px;touch-action:none;background:#2c384a;cursor:row-resize}
+.studio .grip:hover {background:#57e2b3}
+.studio .output textarea,.studio pre,.studio :not(.monaco-editor) > p code {font-family:monospace;background:#0c1320;color:#d4e2f7;padding:10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;width:100%;margin:5px 0 12px}
+.studio .output input[type=checkbox] {appearance:auto;padding:0}
+.studio .output textarea {min-height:80px;resize:vertical}
+:is(.studio,.events) h1 {font-weight:700;font-size:26px;margin:16px 0 8px;line-height:1.3}
+:is(.studio,.events) :is(h2,h3) {font-weight:600;font-size:18px;margin-top:12px}
+:is(.studio,.events) small {font-size:12px;color:#a5b7ce}
+:is(.studio,.events) p {margin:10px 0}
+.studio .statement {margin:26px 0;font-size:15px}
+.studio .statement ul {list-style:disc;padding-left:20px}
+.studio .statement ol {list-style:decimal;padding-left:20px}
+:is(.studio,.events) summary {cursor:pointer;padding:10px 0;border-bottom:1px solid #2c384a}
+.events td {border-top:1px solid #344157;padding:12px 0}
+@media(max-width:800px){.studio:not(.focus){display:block;height:auto}.studio .desk{height:95dvh}.studio .bar{padding:7px;gap:5px}.studio .tabs button{font-size:12px;padding:5px}.studio .tabs svg{display:none}}
+
+.studio .tabs {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+.studio .tabs button {flex:none}
+@container (max-width: 580px) {
+  .studio .desk .tabs {gap:4px;padding:8px}
+  .studio .desk .tabs button {padding:6px 8px;font-size:12px}
+  .studio .desk .tabs svg {display:none}
+}

@@ -1,4 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { languages, generateBoilerplate, type Signature } from "../utils/boilerplateGenerator";
+import { API_URL } from "../api";
+import { useState, useEffect } from 'react';
+import { configureTypeScript } from "../utils/nodeTypes";
 import Editor from '@monaco-editor/react';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -6,13 +9,21 @@ interface Problem {
   id: string;
   title: string;
   difficulty: string;
+  signature_schema?: Signature;
 }
+
+import Performance from "./Performance";
+import Rejudge from "./Rejudge";
 
 export default function Admin() {
   const [problems, setProblems] = useState<Problem[]>([]);
   const [selectedProblem, setSelectedProblem] = useState<string>("");
   const [language, setLanguage] = useState("python");
-  const [referenceCode, setReferenceCode] = useState("");
+  const [references, setReferences] = useState<Record<string,string>>({});
+  const referenceKey = selectedProblem + "/" + language;
+  const referenceCode = references[referenceKey] ?? generateBoilerplate(
+    problems.find(p => p.id === selectedProblem)?.signature_schema, language);
+  const setReferenceCode = (code:string) => setReferences(prev=>({...prev,[referenceKey]:code}));
   const [inputs, setInputs] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -22,7 +33,7 @@ export default function Admin() {
   const [checkerCode, setCheckerCode] = useState("def check(input_data: str, user_output: str) -> bool:\n    # Write your logic here\n    # Return True if the user's output is correct\n    return False\n");
   const [isSavingChecker, setIsSavingChecker] = useState(false);
   
-  const [activeTab, setActiveTab] = useState<'create' | 'testcases'>('create');
+  const [activeTab, setActiveTab] = useState<'create' | 'testcases' | 'performance' | 'rejudge'>('create');
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newDifficulty, setNewDifficulty] = useState("EASY");
@@ -40,7 +51,7 @@ export default function Admin() {
 
   const fetchProblems = async () => {
     try {
-      const res = await fetch('http://localhost:8000/problems/', { headers: { 'Authorization': `Bearer ${token}` } });
+      const res = await fetch(`${API_URL}/admin/problems/`, { headers: { 'Authorization': `Bearer ${token}` } });
       const data = await res.json();
       setProblems(data);
       if(data.length > 0 && !selectedProblem) {
@@ -58,7 +69,7 @@ export default function Admin() {
   const handleCreateProblem = async () => {
     setIsCreating(true);
     try {
-        const response = await fetch(`http://localhost:8000/admin/problems/`, {
+        const response = await fetch(`${API_URL}/admin/problems/`, {
             method: 'POST',
             headers: { 
                 'Content-Type': 'application/json',
@@ -71,15 +82,15 @@ export default function Admin() {
                 topics: newTopics,
                 time_limit: newTimeLimit,
                 memory_limit: newMemoryLimit,
-                signature_schema: signatureSchema
+                signature_schema: {...signatureSchema,io_version:2}
             })
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || "Failed to create problem");
+        if (!response.ok) throw new Error((Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail) || "Failed to create problem");
         alert("Problem created successfully! Now you can generate its testcases.");
         
         // Refresh problems
-        const pRes = await fetch('http://localhost:8000/problems/', { headers: { 'Authorization': `Bearer ${token}` } });
+        const pRes = await fetch(`${API_URL}/admin/problems/`, { headers: { 'Authorization': `Bearer ${token}` } });
         const pData = await pRes.json();
         setProblems(pData);
         
@@ -97,6 +108,7 @@ export default function Admin() {
 
   const handleProblemChange = (id: string, problemList = problems) => {
     setSelectedProblem(id);
+    setSamples(0);
     const p = problemList.find((x: any) => x.id === id);
     if (p) {
       setHasCustomChecker((p as any).has_custom_checker || false);
@@ -108,15 +120,17 @@ export default function Admin() {
     }
   };
 
+  const jsonInput=problems.find(p=>p.id===selectedProblem)?.signature_schema?.io_version===2;
+  const [samples,setSamples]=useState(0);
   const handleGenerate = async () => {
     if (!selectedProblem) return;
     setIsGenerating(true);
     setResult(null);
     const sanitizedInputs = inputs.replace(/\r/g, '');
-    const inputList = sanitizedInputs.split('\n\n').filter(i => i.trim() !== '');
+    const inputList = (jsonInput?sanitizedInputs.split('\n'):sanitizedInputs.split('\n\n')).filter(i => i.trim() !== '');
 
     try {
-      const response = await fetch(`http://localhost:8000/admin/problems/${selectedProblem}/generate-testcases`, {
+      const response = await fetch(`${API_URL}/admin/problems/${selectedProblem}/generate-testcases`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -125,13 +139,14 @@ export default function Admin() {
         body: JSON.stringify({
           reference_code: referenceCode,
           language,
+          sample_count: samples,
           inputs: inputList
         })
       });
       
       const data = await response.json();
       if (!response.ok) {
-        setResult({ type: 'error', message: data.detail || 'Failed to generate test cases.' });
+        setResult({ type: 'error', message: (Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail) || 'Failed to generate test cases.' });
       } else {
         setResult({ type: 'success', message: data.message, cases: data.cases });
       }
@@ -146,7 +161,7 @@ export default function Admin() {
     if (!selectedProblem) return;
     setIsSavingChecker(true);
     try {
-      const response = await fetch(`http://localhost:8000/admin/problems/${selectedProblem}/checker`, {
+      const response = await fetch(`${API_URL}/admin/problems/${selectedProblem}/checker`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',
@@ -158,7 +173,7 @@ export default function Admin() {
         })
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || 'Failed to save checker');
+      if (!response.ok) throw new Error((Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail) || 'Failed to save checker');
       alert('Custom checker settings saved successfully!');
     } catch (err: any) {
       alert(`Error saving checker: ${err.message}`);
@@ -168,8 +183,8 @@ export default function Admin() {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-64px)] overflow-hidden bg-[#1e1e1e] text-gray-200">
-      <div className="bg-gray-800 border-b border-gray-700 flex px-6 py-3 space-x-4">
+    <div className="admin-panel flex flex-col h-[calc(100vh-64px)] overflow-hidden bg-[#1e1e1e] text-gray-200">
+      <div className="bg-gray-800 border-b border-gray-700 flex px-6 py-3 space-x-4 whitespace-nowrap overflow-x-auto shrink-0">
         <button 
           onClick={() => setActiveTab('create')}
           className={`px-4 py-2 rounded font-bold transition-colors ${activeTab === 'create' ? 'bg-purple-600 text-white' : 'text-gray-400 hover:text-white'}`}
@@ -182,10 +197,18 @@ export default function Admin() {
         >
           Test Case & Checker Engine
         </button>
+        <button onClick={() => setActiveTab("performance")} aria-pressed={activeTab==="performance"}
+          className={"px-4 py-2 rounded font-bold " + (activeTab==="performance" ? "bg-purple-600" : "text-gray-400 hover:text-white")}>
+          Performance
+        </button>
+        <button onClick={() => setActiveTab("rejudge")} aria-pressed={activeTab==="rejudge"}
+          className={"px-4 py-2 rounded font-bold " + (activeTab==="rejudge" ? "bg-purple-600" : "text-gray-400 hover:text-white")}>
+          Rejudge
+        </button>
       </div>
 
-      <div className="flex flex-1 overflow-hidden">
-        {activeTab === 'create' ? (
+      <div className="admin-columns flex flex-1 overflow-hidden">
+        {activeTab === 'rejudge' ? <Rejudge/> : activeTab === 'performance' ? <Performance/> : activeTab === 'create' ? (
           <div className="w-full max-w-3xl mx-auto p-8 overflow-y-auto">
             <h2 className="text-2xl font-bold mb-6 text-purple-400">Create New Problem</h2>
             <div className="space-y-4">
@@ -315,7 +338,7 @@ export default function Admin() {
             <div className="w-1/2 p-6 overflow-y-auto border-r border-gray-800">
               <h2 className="text-2xl font-bold mb-6 text-purple-400">Reference Solution Engine</h2>
               <p className="text-gray-400 mb-6 text-sm">
-                Write a perfect reference solution. The system will automatically calculate the expected outputs for your test cases and save them as hidden test cases.
+                Write a perfect reference solution. The system will automatically calculate the expected outputs for your test cases and save them as hidden tests unless you explicitly select public examples.
               </p>
 
               <div className="mb-4">
@@ -332,13 +355,17 @@ export default function Admin() {
               </div>
 
               <div className="mb-4">
-                <label className="block text-sm font-semibold mb-2">Raw Input Data (Separate cases by double blank line)</label>
+                <label className="block text-sm font-semibold mb-2">{jsonInput?"One JSON argument array per line":"Separate cases by a blank line"}</label>
                 <textarea 
                   className="w-full h-48 bg-gray-800 border border-gray-700 rounded p-3 font-mono text-sm focus:outline-none focus:border-purple-500"
-                  placeholder={"[2,7,11,15]\n9\n\n[3,2,4]\n6"}
+                  placeholder={jsonInput?"[[2,7,11,15],9]\n[[3,2,4],6]":"[2,7,11,15]\n9\n\n[3,2,4]\n6"}
                   value={inputs}
                   onChange={e => setInputs(e.target.value)}
                 ></textarea>
+                <label className="block mt-3 text-sm">Public examples at the start of this batch
+                  <input className="ml-2 w-20 bg-gray-800" type="number" min={0} max={200} value={samples}
+                    onChange={e=>setSamples(Math.max(0,Number(e.target.value)))}/>
+                </label>
               </div>
               
               <button 
@@ -350,7 +377,7 @@ export default function Admin() {
                  !selectedProblem ? 'Error: No Problem Selected (Refresh Page)' :
                  !inputs.trim() ? 'Enter Inputs to Generate' :
                  !referenceCode.trim() ? 'Enter Reference Code to Generate' :
-                 'Generate Hidden Test Cases'}
+                 'Generate test cases'}
               </button>
 
               {result && (
@@ -383,14 +410,15 @@ export default function Admin() {
                     onChange={e => setLanguage(e.target.value)}
                     className="bg-gray-700 text-gray-200 border-none rounded px-2 py-1 text-sm focus:outline-none"
                   >
-                    <option value="python">Python</option>
-                    <option value="cpp">C++</option>
-                    <option value="java">Java</option>
+                    {Object.entries(languages).map(([id,label]) =>
+                      <option key={id} value={id}>{label}</option>)}
                   </select>
                 </div>
                 <div className="flex-1 relative">
                   <Editor
                     height="100%"
+                    key={referenceKey}
+                    beforeMount={language === "typescript" ? configureTypeScript : undefined}
                     language={language}
                     theme="vs-dark"
                     value={referenceCode}

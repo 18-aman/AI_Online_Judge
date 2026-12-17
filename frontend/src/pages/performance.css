@@ -1,0 +1,49 @@
+.pm-scroll{width:100%;overflow:auto}
+.pm{max-width:1140px;margin:auto;padding:30px 24px 54px;color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums}
+.pm header,.pm footer,.pm dl div,.pm-meter div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pm h2,.pm button,.pm-services,.pm-service{display:flex;align-items:center;gap:9px}
+.pm h2{font-size:25px;font-weight:700}
+.pm h2 svg,.pm button svg{color:var(--sun)}
+.pm small,.pm dt,.pm th{color:var(--sub);font-size:13px}
+.pm button,.pm article,.pm-service{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:18px}
+.pm button{padding:9px 14px;border-radius:9px}
+.pm button:hover{border-color:var(--sun)}
+.pm button:disabled{opacity:.6}
+.pm-services{margin:20px 0;flex-wrap:wrap}
+.pm-service{border-radius:22px;padding:5px 12px;font-size:12px;color:var(--sub)}
+.pm-service:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.pm-service.online{color:var(--mint)}
+.pm-service.offline,.pm-warn{color:#ff9e91}
+.pm p,.pm article{margin:0 0 14px}
+.pm-grid,.pm-capacity,.pm-detail{display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.pm-grid b{display:block;font-size:30px;line-height:1.65}
+.pm-grid article:first-child b{color:var(--sun)}
+.pm-capacity{grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.pm-meter{font-size:13px}
+.pm progress{width:100%;height:8px;accent-color:var(--mint)}
+.pm h3{margin-top:24px;font-weight:650;font-size:19px}
+.pm-detail{margin-top:14px;grid-template-columns:1.35fr 1fr}
+.pm dl div+div{margin-top:11px}
+.pm dd{font-weight:600}
+.pm-chart{display:flex;gap:5px;height:120px;margin:5px 0}
+.pm-chart div{flex:1;display:flex;align-items:center;flex-direction:column;justify-content:flex-end}
+.pm-chart i{background:var(--sun);width:100%;border-radius:4px 4px 0 0}
+.pm-chart div:hover i{background:var(--mint)}
+.pm table{width:100%;text-align:right}
+.pm :is(th,td){padding:8px 0}
+.pm :is(th,td):first-child{text-align:left}
+.pm td{border-top:1px solid var(--line)}
+@media(max-width:880px){
+ .pm-grid{grid-template-columns:1fr 1fr}
+ .pm-detail,.pm-capacity{grid-template-columns:1fr;gap:0}
+ .pm-capacity{gap:12px}
+}
+@media(max-width:560px){
+ .pm{padding:4px 0 32px;font-size:13px}
+ .pm header{align-items:start;flex-direction:column}
+ .pm h2{font-size:21px}
+ .pm article{padding:12px}
+ .pm-grid{gap:8px}
+ .pm small,.pm th,.pm dt{font-size:12px}
+ .pm-chart{gap:2px}
+}

@@ -1,419 +1,225 @@
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
-import { useAuth } from "../contexts/AuthContext";
+import { useEffect, useRef, useState } from "react";
+import Interview from "../Interview";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { configureTypeScript } from "../utils/nodeTypes";
 import Editor from "@monaco-editor/react";
-import { generateBoilerplate } from "../utils/boilerplateGenerator";
 import ReactMarkdown from "react-markdown";
+import { Clock3, Cpu, Maximize2, Minimize2, Play, Send, MessagesSquare, History, Sparkles, Terminal, MessageCircle } from "lucide-react";
+import { api, accountKey } from "../api";
+import { generateBoilerplate } from "../utils/boilerplateGenerator";
 
-interface TestCase {
-  id: string;
-  input_data: string;
-  expected_output: string;
-}
-
-interface ProblemDetail {
-  id: string;
-  title: string;
-  description: string;
-  difficulty: string;
-  time_limit: number;
-  memory_limit: number;
-  test_cases?: TestCase[];
-}
+type Problem = {
+  title:string; description:string; difficulty:string; time_limit:number; memory_limit:number;
+  signature_schema?:Signature; test_cases:{id:string;input_data:string;expected_output:string}[];
+};
+type Case = {status:string; hidden?:boolean; error?:string; output?:string; expected?:string; runtime_ms?:number; memory_kb?:number};
+type Result = {status:string; results?:Case[]};
+type Attempt = {version?:number|null; id:string; language:string; verdict:string; status:string; created_at:string};
+type Comment = {id:string; username:string; body:string};
+import { languages, type Signature } from "../utils/boilerplateGenerator";
+const panels = [["Console",Terminal],["History",History],["Coach",Sparkles],["Interview",MessagesSquare],["Discuss",MessageCircle]] as const;
 
 export default function ProblemSolve() {
-  const { id } = useParams();
-  const { token } = useAuth();
-  const [problem, setProblem] = useState<ProblemDetail | null>(null);
-  const [language, setLanguage] = useState("python");
-  const [code, setCode] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submissionResult, setSubmissionResult] = useState<any>(null);
-  const [mentorHint, setMentorHint] = useState<string | null>(null);
-  const [isAskingMentor, setIsAskingMentor] = useState(false);
-  const [isAskingReview, setIsAskingReview] = useState(false);
-  const [isAskingExplain, setIsAskingExplain] = useState(false);
-  const [isAskingDebug, setIsAskingDebug] = useState(false);
-  const [isAskingComplexity, setIsAskingComplexity] = useState(false);
-  const [consoleHeight, setConsoleHeight] = useState(300);
-
-  const startDrag = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const startY = e.clientY;
-    const startHeight = consoleHeight;
-    
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const deltaY = startY - moveEvent.clientY;
-      const newHeight = Math.max(100, Math.min(startHeight + deltaY, window.innerHeight * 0.8));
-      setConsoleHeight(newHeight);
-    };
-    
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-      document.body.style.userSelect = 'auto';
-    };
-    
-    document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  };
-
-  useEffect(() => {
-    fetch(`http://localhost:8000/problems/${id}`, { headers: { "Authorization": `Bearer ${token}` } })
-      .then((res) => res.json())
-      .then((data) => {
-        setProblem(data);
-        setCode(generateBoilerplate(data.signature_schema, language));
-      })
-      .catch((err) => console.error(err));
-  }, [id, language]);
-
-  if (!problem) {
-    return <div className="p-6 text-gray-400">Loading problem...</div>;
-  }
-
-  const handleRun = async () => {
-    setIsSubmitting(true);
-    setSubmissionResult(null);
-    try {
-      const response = await fetch(`http://localhost:8000/problems/${id}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ language, code }),
-      });
-      const data = await response.json();
-      setSubmissionResult({
-        status: data.status,
-        results: data.results || []
-      });
-    } catch (err) {
-      console.error(err);
-      alert("Failed to run code. Is the backend running?");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleSubmit = async () => {
-    setIsSubmitting(true);
-    setSubmissionResult(null);
-    try {
-      // 1. Submit code to get a submission_id
-      const response = await fetch(`http://localhost:8000/problems/${id}/submit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ language, code }),
-      });
-      const data = await response.json();
-      
-      if (!data.submission_id) {
-        throw new Error(data.message || "Failed to get submission ID");
-      }
-
-      const submissionId = data.submission_id;
-
-      // 2. Poll until status is not PENDING or RUNNING
-      const poll = setInterval(async () => {
-        const res = await fetch(`http://localhost:8000/problems/submissions/${submissionId}`, { headers: { "Authorization": `Bearer ${token}` } });
-        const statusData = await res.json();
-        
-        if (statusData.status === "COMPLETED" || statusData.status === "FAILED") {
-          clearInterval(poll);
-          setSubmissionResult({
-            status: statusData.verdict || statusData.status,
-            results: statusData.results || []
-          });
-          setIsSubmitting(false);
-        }
-      }, 1000); // Check every 1 second
-
-    } catch (err) {
-      console.error(err);
-      alert("Failed to submit code. Is the backend running?");
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleAskReview = async () => {
-    setIsAskingReview(true);
-    setMentorHint("Reviewing code...");
-    try {
-      const res = await fetch(`http://localhost:8000/problems/${id}/review`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ code, language })
-      });
-      const data = await res.json();
-      setMentorHint(data.review || "Failed to get review.");
-    } catch (e) {
-      setMentorHint("Error contacting AI.");
-    }
-    setIsAskingReview(false);
-  };
-
-  const handleAskExplain = async () => {
-    setIsAskingExplain(true);
-    setMentorHint("Generating explanation...");
-    try {
-      const res = await fetch(`http://localhost:8000/problems/${id}/explain`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ language, code }),
-      });
-      const data = await res.json();
-      setMentorHint(data.message);
-    } catch (e) {
-      setMentorHint("Error contacting AI.");
-    }
-    setIsAskingExplain(false);
-  };
-
-  const handleAskDebug = async () => {
-    setIsAskingDebug(true);
-    setMentorHint("Debugging code...");
-    try {
-      const res = await fetch(`http://localhost:8000/problems/${id}/debug`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ language, code }),
-      });
-      const data = await res.json();
-      setMentorHint(data.message);
-    } catch (e) {
-      setMentorHint("Error contacting AI.");
-    }
-    setIsAskingDebug(false);
-  };
-
-  const handleAskComplexity = async () => {
-    setIsAskingComplexity(true);
-    setMentorHint("Analyzing complexity...");
-    try {
-      const res = await fetch(`http://localhost:8000/problems/${id}/complexity`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ code, language })
-      });
-      const data = await res.json();
-      setMentorHint(data.analysis || "Failed to analyze complexity.");
-    } catch (e) {
-      setMentorHint("Error contacting AI.");
-    }
-    setIsAskingComplexity(false);
-  };
-
-  const handleAskMentor = async () => {
-    setIsAskingMentor(true);
-    setMentorHint(null);
-    try {
-      const response = await fetch(`http://localhost:8000/problems/${id}/mentor`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-        body: JSON.stringify({ language, code }),
-      });
-      const data = await response.json();
-      setMentorHint(data.hint);
-    } catch (err) {
-      console.error(err);
-      alert("Failed to reach AI Mentor.");
-    } finally {
-      setIsAskingMentor(false);
-    }
-  };
-
-  return (
-    <div className="flex h-screen overflow-hidden">
-      {/* Left Pane: Problem Description */}
-      <div className="w-1/2 border-r border-gray-700 bg-gray-900 overflow-y-auto">
-        <div className="p-8">
-          <div className="flex items-center justify-between mb-6">
-            <h1 className="text-3xl font-bold text-gray-100">{problem.title}</h1>
-            <span className={`px-3 py-1 rounded-full text-sm font-semibold uppercase tracking-wider
-              ${problem.difficulty === "EASY" ? "bg-green-900 text-green-300" : ""}
-              ${problem.difficulty === "MEDIUM" ? "bg-yellow-900 text-yellow-300" : ""}
-              ${problem.difficulty === "HARD" ? "bg-red-900 text-red-300" : ""}
-            `}>
-              {problem.difficulty}
-            </span>
-          </div>
-          
-          <div className="flex gap-6 text-sm text-gray-400 mb-8 pb-6 border-b border-gray-800">
-            <div className="flex items-center">
-              <span className="font-semibold text-gray-500 mr-2">Time Limit:</span> {problem.time_limit}s
-            </div>
-            <div className="flex items-center">
-              <span className="font-semibold text-gray-500 mr-2">Memory:</span> {problem.memory_limit}MB
-            </div>
-          </div>
-
-          <div className="prose prose-invert prose-p:leading-relaxed prose-pre:bg-gray-900 prose-pre:border prose-pre:border-gray-700 max-w-none text-gray-300">
-  <ReactMarkdown>
-    {problem.description}
-  </ReactMarkdown>
-</div>
-          
-          {problem.test_cases && problem.test_cases.length > 0 && (
-            <div className="mt-10">
-              <h3 className="text-lg font-bold mb-4 text-gray-200">Examples</h3>
-              <div className="space-y-4">
-                {problem.test_cases.map((tc, idx) => (
-                  <div key={tc.id} className="bg-gray-800 rounded-lg p-4 border border-gray-700 shadow-sm">
-                    <div className="text-sm font-semibold text-gray-400 mb-2">Example {idx + 1}:</div>
-                    <div className="mb-3">
-                      <span className="font-semibold text-gray-500 text-xs uppercase tracking-wider">Input</span>
-                      <pre className="mt-1 bg-gray-900 p-2 rounded text-gray-300 font-mono text-sm whitespace-pre-wrap">
-                        {tc.input_data}
-                      </pre>
-                    </div>
-                    <div>
-                      <span className="font-semibold text-gray-500 text-xs uppercase tracking-wider">Output</span>
-                      <pre className="mt-1 bg-gray-900 p-2 rounded text-gray-300 font-mono text-sm whitespace-pre-wrap">
-                        {tc.expected_output}
-                      </pre>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Right Pane: Code Editor */}
-      <div className="w-1/2 flex flex-col bg-[#1e1e1e]">
-        <div className="flex justify-between items-center p-3 border-b border-gray-800 bg-gray-900">
-          <select 
-            value={language} 
-            onChange={(e) => {
-              const newLang = e.target.value;
-              setLanguage(newLang);
-              if (problem) {
-                setCode(generateBoilerplate(problem.signature_schema, newLang));
-              }
-            }}
-            className="bg-gray-800 text-gray-200 border border-gray-700 rounded px-3 py-1.5 focus:outline-none focus:border-blue-500 text-sm"
-          >
-            <option value="python">Python</option>
-            <option value="cpp">C++</option>
-            <option value="java">Java</option>
-          </select>
-          <div className="space-x-3">
-              <button 
-                onClick={handleAskMentor}
-                disabled={isAskingMentor}
-                className="bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white px-4 py-1.5 rounded font-medium text-sm transition-colors shadow-sm"
-              >
-                {isAskingMentor ? "Asking..." : "Ask AI Mentor 🤖"}
-              </button>
-              <button 
-                onClick={handleAskReview}
-                disabled={isAskingReview}
-                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-3 py-1.5 rounded font-medium text-sm transition-colors shadow-sm"
-              >
-                {isAskingReview ? "Reviewing..." : "Code Review"}
-              </button>
-              <button 
-                onClick={handleAskComplexity}
-                disabled={isAskingComplexity}
-                className="bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white px-3 py-1.5 rounded font-medium text-sm transition-colors shadow-sm"
-              >
-                {isAskingComplexity ? "Analyzing..." : "Big-O"}
-              </button>
-            <button 
-              onClick={handleRun}
-              disabled={isSubmitting}
-              className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-gray-200 px-4 py-1.5 rounded font-medium text-sm transition-colors shadow-sm border border-gray-600"
-            >
-              Run Code
-            </button>
-            <button 
-              onClick={handleSubmit}
-              disabled={isSubmitting}
-              className="bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white px-5 py-1.5 rounded font-medium text-sm transition-colors shadow-sm"
-            >
-              {isSubmitting ? "Judging..." : "Submit"}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 relative min-h-0">
-          <Editor
-            height="100%"
-            language={language}
-            theme="vs-dark"
-            value={code}
-            onChange={(val) => setCode(val || "")}
-            options={{
-              minimap: { enabled: false },
-              fontSize: 14,
-              padding: { top: 16 }
-            }}
-          />
-        </div>
-
-        {/* Resizer Divider */}
-        <div 
-          onMouseDown={startDrag}
-          className="h-2 bg-gray-800 hover:bg-purple-500 cursor-row-resize transition-colors flex items-center justify-center border-t border-b border-[#2d2d2d] z-10"
-        >
-          <div className="w-10 h-1 bg-gray-600 rounded-full"></div>
-        </div>
-
-        {/* Console / Output area */}
-        <div style={{ height: `${consoleHeight}px` }} className="bg-gray-900 p-5 overflow-y-auto">
-          {mentorHint && (
-            <div className="mb-4 bg-purple-900/30 border border-purple-800 rounded-lg p-4">
-              <h3 className="text-purple-400 font-bold mb-2 flex items-center">
-                <span className="mr-2">🤖</span> AI Mentor Hint
-              </h3>
-              <div className="prose prose-sm prose-invert max-w-none text-gray-300">
-                <ReactMarkdown>{mentorHint}</ReactMarkdown>
-              </div>
-            </div>
-          )}
-
-          <h3 className="text-sm font-bold text-gray-400 mb-2 uppercase tracking-wider">Console / Result</h3>
-          {isSubmitting ? (
-            <div className="text-blue-400">Evaluating your code against hidden test cases in Docker container...</div>
-          ) : submissionResult ? (
-            <div>
-              <div className={`text-xl font-bold mb-2 ${
-                submissionResult.status === 'Accepted' ? 'text-green-500' : 'text-red-500'
-              }`}>
-                {submissionResult.status}
-              </div>
-              
-              {submissionResult.results?.map((res: any, idx: number) => (
-                <div key={idx} className="mb-2 p-2 bg-gray-800 rounded text-sm">
-                  <span className="font-semibold text-gray-300">Test Case {idx + 1}: </span>
-                  <span className={res.status === 'Accepted' ? 'text-green-400' : 'text-red-400'}>
-                    {res.status}
-                  </span>
-                  {res.status !== 'Accepted' && (
-                    <div className="mt-1 text-gray-400 font-mono text-xs">
-                      <div>Output: {res.output}</div>
-                      {res.expected && <div>Expected: {res.expected}</div>}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-gray-600 text-sm italic">Click submit to evaluate your code.</div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  const {id} = useParams();
+  const [query] = useSearchParams();
+  const contest = query.get("contest");
+  return <Workspace key={id + String(contest)} path={"/problems/" + id} contest={contest}/>;
 }
 
+function Workspace({path,contest}:{path:string;contest:string|null}) {
+  const [problem,setProblem] = useState<Problem>();
+  const [error,setError] = useState("");
+  const [lang,setLang] = useState("python");
+  const [drafts,setDrafts] = useState<Record<string,string>>({});
+  const [save,setSave] = useState("");
+  const [full,setFull] = useState(false);
+  const [height,setHeight] = useState(260);
+  const [panel,setPanel] = useState("Console");
+  const [custom,setCustom] = useState(false);
+  const [input,setInput] = useState("");
+  const [result,setResult] = useState<Result>();
+  const [submission,setSubmission]=useState<string>();
+  const [busy,setBusy] = useState("");
+  const [history,setHistory] = useState<Attempt[]>([]);
+  const [pastResult,setPastResult] = useState<Result>();
+  const [old,setOld] = useState<{language:string;code:string}>();
+  const [hint,setHint] = useState("");
+  const [level,setLevel] = useState(1);
+  const [comments,setComments] = useState<Comment[]>([]);
+  const [message,setMessage] = useState("");
+  const [notice,setNotice] = useState("");
+  const stop = useRef(new AbortController());
+  const prefix = accountKey();
+  const key = (language:string) => prefix + path + "/" + language;
+  const draft = drafts[lang];
+  const code = draft ?? generateBoilerplate(problem?.signature_schema,lang);
 
+  function update(value:string, language=lang) {
+    setDrafts(prev=>({...prev,[language]:value}));
+    try {
+      if (!prefix) throw new Error();
+      localStorage.setItem(key(language),value);
+      setSave("Saved on this device");
+    } catch {setSave("Storage unavailable · unsaved");}
+  }
+  useEffect(()=>{
+    const controller = new AbortController();
+    stop.current = controller;
+    api(path,undefined,controller.signal).then(setProblem).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    try {
+      const saved:Record<string,string> = {};
+      if(prefix) for(const language of Object.keys(languages)){
+        const value = localStorage.getItem(key(language));
+        if(value!==null) saved[language]=value;
+      }
+      setDrafts(saved);
+    } catch {setSave("Storage unavailable");}
+    return ()=>controller.abort();
+  },[path,prefix]);
 
+  useEffect(()=>{
+    const controller = new AbortController();
+    if(busy)return;
+    if(panel==="History" || panel==="Discuss"){
+      const historyTab = panel==="History";
+      api(path+(historyTab?"/history":"/comments"),undefined,controller.signal)
+        .then(rows=>historyTab?setHistory(rows):setComments(rows))
+        .catch(e=>{if(!controller.signal.aborted)setNotice(e.message);});
+    }
+    return ()=>controller.abort();
+  },[panel,path,busy]);
 
+  async function execute(submit:boolean){
+    if(busy || !problem) return;
+    setNotice("");setPanel("Console");setResult(undefined);
+    setBusy(submit?"Submitting":"Running");
+    if(submit)setSubmission(undefined);
+    const signal=stop.current.signal;
+    try{
+      const job=await api(path+(submit?"/submit":"/run"),{language:lang,code,contest_id:contest,
+        custom_input: !submit && custom ? input : undefined},signal);
+      const url=submit?"/problems/submissions/"+job.submission_id:"/problems/runs/"+job.run_id;
+      for(let i=0;i<120 && !signal.aborted;i++){
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        const data=await api(url,undefined,signal);
+        if(["PENDING","RUNNING"].includes(data.status)) continue;
+        if(submit && data.status==="COMPLETED")setSubmission(job.submission_id);
+        setResult({status:data.verdict||data.status,results:data.results});
+        return;
+      }
+      throw new Error(submit?"Still judging. Check history later.":"Run timed out. Try again.");
+    } catch(e){setResult({status:(e as Error).message});}
+    finally{setBusy("");}
+  }
+  useEffect(()=>{
+    function shortcut(e:KeyboardEvent){
+      if(e.key==="Escape")setFull(false);
+      if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){
+        e.preventDefault();e.stopPropagation();
+        if(!e.repeat) void execute(e.shiftKey);
+      }
+    }
+    window.addEventListener("keydown",shortcut,true);
+    return ()=>window.removeEventListener("keydown",shortcut,true);
+  });
 
+  async function coach(action:string){
+    setBusy("Thinking");
+    try{
+      const data=await api(path+"/"+action,{language:lang,code,hint_level:level});
+      setHint(data.hint||data.review||data.message||data.analysis);
+      if(action==="mentor")setLevel(Math.min(3,level+1));
+    }catch(e){setHint((e as Error).message);}
+    finally{setBusy("");}
+  }
+  async function view(id:string){
+    setNotice("");setBusy("Loading");
+    try{
+      const [source,status]=await Promise.all([api("/problems/submissions/"+id+"/source"),api("/problems/submissions/"+id)]);
+      setOld(source);setPastResult({status:status.verdict||status.status,results:status.results});
+    }catch(e){setNotice((e as Error).message);}
+    finally{setBusy("");}
+  }
+  if(error)return <p role="alert" className="p-8">{error}</p>;
+  if(!problem)return <p className="p-8">Loading workspace...</p>;
+  return <div className={"studio "+(full?"focus":"")}>
+    {!full&&<article>
+      <Link className="text-cyan-300" to={contest?"/contests":"/"}>← {contest?"Contests":"All problems"}</Link>
+      <h1>{problem.title}</h1>
+      <div className="flex flex-wrap gap-4 text-sm text-slate-400"><strong className={"level "+problem.difficulty}>{problem.difficulty}</strong>
+        <span className="limit"><Clock3/>{problem.time_limit}s</span><span className="limit"><Cpu/>{problem.memory_limit} MB</span></div>
+      <div className="statement"><ReactMarkdown>{problem.description}</ReactMarkdown></div>
+      {problem.test_cases.map((tc,i)=><section key={tc.id}>
+        <div className="bar"><strong>Example {i+1}</strong>
+          <button disabled={!!busy} onClick={()=>{setInput(tc.input_data);setCustom(true);setPanel("Console");setResult(undefined);}}>Use input</button></div>
+        <small>INPUT</small><pre>{tc.input_data}</pre><small>EXPECTED OUTPUT</small><pre>{tc.expected_output}</pre>
+      </section>)}
+    </article>}
+    <div className="desk">
+      <div className="bar">
+        <select aria-label="Language" value={lang} disabled={!!busy} onChange={e=>{setLang(e.target.value);setResult(undefined);setHint("");setLevel(1);setSave("");}}>
+          {Object.entries(languages).map(([v,label])=><option key={v} value={v}>{label}</option>)}
+        </select>
+        <small className="mr-auto">{save || (draft!==undefined?"Local draft":"")}</small>
+        <button aria-label={full?"Exit full screen":"Full screen"} onClick={()=>setFull(!full)}>{full?<Minimize2/>:<Maximize2/>}</button>
+        <button disabled={!!busy} title="Ctrl or Cmd + Enter" onClick={()=>execute(false)}><Play/> Run</button>
+        <button className="primary" disabled={!!busy} title="Ctrl or Cmd + Shift + Enter" onClick={()=>execute(true)}><Send/> {contest?"Submit to contest":"Submit"}</button>
+      </div>
+      <div className="flex-1 min-h-0"><Editor key={lang} height="100%" language={lang} theme="night-judge" value={code}
+        beforeMount={monaco=>{
+          if(lang==="typescript") configureTypeScript(monaco);
+          monaco.editor.defineTheme("night-judge",{
+          base:"vs-dark",inherit:true,rules:[
+            {token:"keyword",foreground:"C6A0FF"},{token:"string",foreground:"83DEB7"},
+            {token:"number",foreground:"FFC27D"},{token:"comment",foreground:"8591AE",fontStyle:"italic"}
+          ],colors:{"editor.background":"#10131F","editor.foreground":"#DFE5F7",
+            "editorLineNumber.foreground":"#68718C","editorLineNumber.activeForeground":"#FFBF69",
+            "editor.lineHighlightBackground":"#191E30","editor.selectionBackground":"#39325B","editorCursor.foreground":"#FFC477"}
+          });
+        }}
+        onChange={v=>update(v??"")} options={{minimap:{enabled:false},fontSize:14,lineHeight:23,padding:{top:18},scrollBeyondLastLine:false,automaticLayout:true}}/></div>
+      <div className="grip" onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))setHeight(Math.max(130,Math.min(window.innerHeight-e.clientY,window.innerHeight*.58)));}}/>
+      <div className="bar tabs">{panels.filter(([name])=>!contest||name!=="Interview").map(([name,Icon])=><button key={name} aria-pressed={panel===name} onClick={()=>{setPanel(name);setNotice("");}}><Icon/>{name}</button>)}<small role="status">{busy}</small></div>
+      <div className="output" style={{height}}>
+        {notice&&<p role="alert">{notice}</p>}
+        {panel==="Console"&&<>
+          <div className="flex gap-2 mb-3">{["Samples","Custom input"].map((label,i)=><button key={label} disabled={!!busy} aria-pressed={custom===!!i}
+            onClick={()=>{setCustom(!!i);setResult(undefined);}}>{label}</button>)}</div>
+          {custom&&<textarea disabled={!!busy} aria-label="Custom input" placeholder={problem.signature_schema?.io_version===2?"JSON argument array, e.g. [[2,7,11],9]":"Standard input, one parameter per line"} maxLength={50000} value={input} onChange={e=>setInput(e.target.value)}/>}
+          {result?<Results result={result}/>:<p className="text-slate-400">Ctrl / Cmd + Enter to run. Add Shift to submit against all tests.</p>}
+        </>}
+        {panel==="History"&&<>
+          {old&&<section><div className="bar">{old.language}<button onClick={()=>{if(confirm("Replace your "+old.language+" draft with this submission?")){update(old.code,old.language);setLang(old.language);setResult(pastResult);setPanel("Console");setHint("");setLevel(1);}}}>Restore draft</button>
+            <button onClick={()=>setOld(undefined)}>Close</button></div><pre>{old.code}</pre>{pastResult&&<Results result={pastResult}/>}</section>}
+          {!history.length&&"No submissions yet."}
+          {history.map(h=><button className="w-full justify-between mb-2" disabled={!!busy} key={h.id} onClick={()=>view(h.id)}>
+            <span>{h.verdict||h.status} · {h.language} {"\u00b7"} {h.version ? "v"+h.version : "Legacy"}</span><small>{new Date(h.created_at+"Z").toLocaleString()}</small></button>)}
+        </>}
+        {panel==="Coach"&&<>
+          <div className="flex gap-2 flex-wrap mb-3">{Object.entries({mentor:"Hint "+level+"/3",review:"Review",debug:"Debug",explain:"Explain",complexity:"Big-O"}).map(([action,label])=>
+          <button disabled={!!busy} key={action} onClick={()=>coach(action)}>{label}</button>)}</div>
+          <ReactMarkdown>{hint||"Ask for a guiding question, a technique, then a concrete next step. Your code is sent to the configured AI provider."}</ReactMarkdown>
+        </>}
+        {!contest&&<div hidden={panel!=="Interview"}><Interview submission={submission} start={()=>setSubmission(undefined)}/></div>}
+        {panel==="Discuss"&&<>
+          <form onSubmit={async e=>{e.preventDefault();setNotice("");setBusy("Posting");try{await api(path+"/comments",{body:message});setMessage("");}catch(e){setNotice((e as Error).message);}finally{setBusy("");}}}>
+            <textarea aria-label="Comment" value={message} onChange={e=>setMessage(e.target.value)} maxLength={2000} placeholder="Discuss the approach with other learners"/>
+            <button disabled={!message.trim()||!!busy}>Post comment</button></form>
+          {comments.map(c=><section key={c.id}><strong>{c.username}</strong><p className="whitespace-pre-wrap">{c.body}</p></section>)}
+        </>}
+      </div>
+    </div>
+  </div>;
+}
 
-
-
-
-
+function Results({result}:{result:Result}){
+  const rows=result.results||[];
+  return <div aria-live="polite"><h3 className={["Accepted","Executed"].includes(result.status)?"text-emerald-300":"text-orange-300"}>
+    {result.status} {rows.some(r=>r.status==="Accepted"||r.status==="Wrong Answer")&&" · "+rows.filter(r=>r.status==="Accepted").length+"/"+rows.length+" passed"}</h3>
+    {rows.map((row,i)=><details key={i} open={!row.hidden&&row.status!=="Accepted"}>
+      <summary>{row.hidden?"Hidden test":row.status==="Compilation Error"?"Build":"Case"} {i+1} · {row.status}
+        <small> {row.runtime_ms!=null&&row.runtime_ms+" ms"} {row.memory_kb!=null&&" · "+(row.memory_kb/1024).toFixed(1)+" MiB"}</small></summary>
+      {row.hidden?"Test data is private.":<>{row.error&&<pre>{row.error}</pre>}{row.output!==undefined&&<>Output<pre>{row.output}</pre></>}{row.expected!==undefined&&<>Expected<pre>{row.expected}</pre></>}</>}
+    </details>)}</div>;
+}

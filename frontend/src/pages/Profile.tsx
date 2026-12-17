@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import { API_URL } from "../api";
+import { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer } from 'recharts';
 
 export default function Profile() {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const [profileData, setProfileData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch('http://localhost:8000/users/me/profile', {
+    fetch(`${API_URL}/users/me/profile`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
       .then(res => {
@@ -30,8 +31,8 @@ export default function Profile() {
   if (error) return <div className="p-8 text-red-400">Error: {error}</div>;
 
   return (
-    <div className="max-w-6xl mx-auto p-6">
-      <h1 className="text-3xl font-bold text-gray-100 mb-8">Coder Profile</h1>
+    <div className="profile page-wrap themed">
+      <h1 className="text-3xl font-bold text-gray-100 mb-8">Your profile</h1>
       
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
         {/* User Stats Card */}
@@ -59,8 +60,8 @@ export default function Profile() {
         </div>
 
         {/* Topic Radar Chart */}
-        <div className="bg-gray-800 rounded-lg p-6 border border-gray-700 col-span-2 shadow-lg flex flex-col items-center">
-          <h3 className="text-lg font-bold text-gray-200 mb-4 self-start">Skill Analytics</h3>
+        <div className="bg-gray-800 rounded-lg p-6 border border-gray-700 md:col-span-2 shadow-lg flex flex-col items-center">
+          <h3 className="text-lg font-bold text-gray-200 mb-4 self-start">Problems solved by topic</h3>
           {profileData.radarData && profileData.radarData.length > 0 ? (
             <div className="w-full h-64">
               <ResponsiveContainer width="100%" height="100%">
@@ -68,7 +69,7 @@ export default function Profile() {
                   <PolarGrid stroke="#374151" />
                   <PolarAngleAxis dataKey="topic" tick={{ fill: '#9CA3AF', fontSize: 12 }} />
                   <PolarRadiusAxis angle={30} domain={[0, 'dataMax + 2']} tick={false} axisLine={false} />
-                  <Radar name="Solved" dataKey="solved" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.5} />
+                  <Radar name="Solved" dataKey="solved" stroke="#ffbe68" fill="#ffbe68" fillOpacity={0.5} />
                 </RadarChart>
               </ResponsiveContainer>
             </div>
@@ -82,7 +83,7 @@ export default function Profile() {
 
       {/* Submission History */}
       <div className="bg-gray-800 rounded-lg p-6 border border-gray-700 shadow-lg">
-        <h3 className="text-lg font-bold text-gray-200 mb-4">Recent Submissions</h3>
+        <h3 className="text-lg font-bold text-gray-200 mb-4">Recent submissions</h3>
         
         {profileData.recentSubmissions && profileData.recentSubmissions.length > 0 ? (
           <div className="overflow-x-auto">
@@ -92,14 +93,14 @@ export default function Profile() {
                   <th className="px-4 py-3 rounded-tl">Time</th>
                   <th className="px-4 py-3">Problem</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Runtime</th>
+                  <th className="px-4 py-3">Peak runtime</th>
                   <th className="px-4 py-3 rounded-tr">Language</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-700">
                 {profileData.recentSubmissions.map((sub: any) => (
                   <tr key={sub.id} className="hover:bg-gray-700/50 transition-colors">
-                    <td className="px-4 py-3 text-gray-400">{new Date(sub.created_at).toLocaleString()}</td>
+                    <td className="px-4 py-3 text-gray-400">{new Date(sub.created_at+"Z").toLocaleString()}</td>
                     <td className="px-4 py-3 font-medium text-purple-300">{sub.problem_title}</td>
                     <td className="px-4 py-3">
                       <span className={`px-2 py-1 rounded text-xs font-bold ${
@@ -107,10 +108,10 @@ export default function Profile() {
                         sub.verdict === 'Wrong Answer' ? 'bg-red-900/40 text-red-400 border border-red-800' :
                         'bg-yellow-900/40 text-yellow-400 border border-yellow-800'
                       }`}>
-                        {sub.verdict}
+                        {sub.verdict || sub.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-gray-300">{sub.execution_time_ms ? `${sub.execution_time_ms} ms` : '-'}</td>
+                    <td className="px-4 py-3 text-gray-300">{sub.execution_time_ms != null ? `${sub.execution_time_ms} ms` : '-'}</td>
                     <td className="px-4 py-3 text-gray-400 capitalize">{sub.language}</td>
                   </tr>
                 ))}

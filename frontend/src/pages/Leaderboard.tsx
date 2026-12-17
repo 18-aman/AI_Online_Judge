@@ -1,3 +1,4 @@
+import { api, API_URL } from "../api";
 import { useEffect, useState } from "react";
 
 interface LeaderboardEntry {
@@ -9,10 +10,12 @@ interface LeaderboardEntry {
 
 export default function Leaderboard() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [ratings,setRatings]=useState<{username:string;rating:number}[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("http://localhost:8000/leaderboard/")
+    api("/ratings").then(setRatings).catch(console.error);
+    fetch(`${API_URL}/leaderboard/`)
       .then((res) => res.json())
       .then((data) => {
         setLeaderboard(data);
@@ -25,10 +28,17 @@ export default function Leaderboard() {
   }, []);
 
   return (
-    <div className="max-w-4xl mx-auto p-6 w-full">
-      <h1 className="text-3xl font-bold mb-2">Global Leaderboard</h1>
-      <p className="text-gray-400 mb-8">Rankings based on uniquely solved problems (+100 points each).</p>
+    <div className="page-wrap themed ranking">
+      <h1 className="text-3xl font-bold mb-2">Leaderboard</h1>
+      <p className="text-gray-400 mb-8">Each unique problem you solve earns 100 points.</p>
       
+      <details className="border border-slate-700 p-4 mb-6 bg-slate-900 rounded-lg">
+        <summary className="cursor-pointer">Contest ratings</summary>
+        <p className="text-sm text-slate-400 my-3">Players start at 1200. Completed contests with at least two players update ratings based on relative finish and opponent strength.</p>
+        {!ratings.length && <p>No rated contests yet.</p>}
+        {ratings.map(r=><div key={r.username} className="flex justify-between border-t border-slate-700 py-2">
+          <span>{r.username}</span><strong className="text-cyan-300">{r.rating}</strong></div>)}
+      </details>
       {loading ? (
         <div className="text-gray-400">Loading rankings...</div>
       ) : (
@@ -37,8 +47,8 @@ export default function Leaderboard() {
             <thead className="bg-gray-700 border-b border-gray-600">
               <tr>
                 <th className="px-6 py-4 font-semibold text-gray-300 w-24">Rank</th>
-                <th className="px-6 py-4 font-semibold text-gray-300">Hacker</th>
-                <th className="px-6 py-4 font-semibold text-gray-300 text-right">Problems Solved</th>
+                <th className="px-6 py-4 font-semibold text-gray-300">Player</th>
+                <th className="px-6 py-4 font-semibold text-gray-300 text-right">Solved</th>
                 <th className="px-6 py-4 font-semibold text-gray-300 text-right">Score</th>
               </tr>
             </thead>
@@ -46,7 +56,7 @@ export default function Leaderboard() {
               {leaderboard.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-6 py-8 text-center text-gray-500">
-                    No hackers on the board yet! Solve a problem to claim #1.
+                    Solve a problem to take the first spot on the leaderboard.
                   </td>
                 </tr>
               ) : (

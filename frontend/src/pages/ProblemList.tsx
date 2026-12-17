@@ -1,189 +1,168 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Circle, CircleCheck, CircleDashed,
+  Flame, Search, Shuffle, Sparkles, ChevronDown, X, ListFilter } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
+import { accountKey, api } from "../api";
+import { Summit } from "../Summit";
 
-interface Problem {
-  id: string;
-  title: string;
-  difficulty: "EASY" | "MEDIUM" | "HARD";
-  user_status?: "SOLVED" | "ATTEMPTED" | "TODO";
-  topics?: { id: string, name: string }[];
+type Problem = {
+  id:string; title:string; difficulty:string; user_status:string;
+  topics:{id:string;name:string}[];
+};
+type Practice = {streak:number; daily?:Problem & {done:boolean}};
+type Overview = {topics:string[]; counts:Record<string,{solved:number;total:number}>};
+const pageSize=20;
+type Pick = {id:string; title:string; difficulty:string; focus?:string; match_score?:number; win_probability?:number};
+const levels=["EASY","MEDIUM","HARD"];
+function Difficulty({level}:{level:string}){
+  return <span className={"level "+level}>{level.toLowerCase()}</span>;
 }
 
-export default function ProblemList() {
-  const [problems, setProblems] = useState<Problem[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [activeTopic, setActiveTopic] = useState<string>("All");
-  const [loading, setLoading] = useState(true);
-  const [recommendations, setRecommendations] = useState<any[]>([]);
-  const { token } = useAuth();
-
-  useEffect(() => {
-    fetch("http://localhost:8000/recommendations/", {
-      headers: { "Authorization": `Bearer ${token}` }
-    })
-      .then(res => res.json())
-      .then(data => setRecommendations(data || []))
-      .catch(console.error);
-      
-    fetch("http://localhost:8000/problems/", {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        setProblems(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  }, [token]);
-
-  const getDifficultyColor = (difficulty: string) => {
-    switch (difficulty) {
-      case "EASY": return "text-green-400";
-      case "MEDIUM": return "text-yellow-400";
-      case "HARD": return "text-red-400";
-      default: return "text-gray-400";
-    }
-  };
-
-  const renderStatus = (status?: string) => {
-    if (status === "SOLVED") {
-      return <span className="text-green-500 font-bold text-xl" title="Solved">✅</span>;
-    }
-    if (status === "ATTEMPTED") {
-      return <span className="text-yellow-500 font-bold text-xl" title="Attempted">🔄</span>;
-    }
-    return <span className="text-gray-500">-</span>;
-  };
-
-  const allTopics = Array.from(new Set(problems.flatMap(p => p.topics?.map(t => t.name) || []))).sort();
-
-  const filteredProblems = problems.filter((prob) => {
-    const matchesSearch = prob.title.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesTopic = activeTopic === "All" || (prob.topics?.some(t => t.name === activeTopic));
-    return matchesSearch && matchesTopic;
+export default function ProblemList(){
+  const {logout}=useAuth();
+  const [rows,setRows]=useState<Problem[]>([]);
+  const [total,setTotal]=useState(0);
+  const [page,setPage]=useState(0);
+  const [summary,setSummary]=useState<Overview>({topics:[],counts:{}});
+  const [practice,setPractice]=useState<Practice>();
+  const [picks,setPicks]=useState<Pick[]>([]);
+  const [error,setError]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [search,setSearch]=useState("");
+  const [topic,setTopic]=useState("");
+  const [difficulty,setDifficulty]=useState("");
+  const [status,setStatus]=useState("");
+  const [onlySaved,setOnlySaved]=useState(false);
+  const storageKey=accountKey()+"bookmarks";
+  const [saved,setSaved]=useState<string[]>(()=>{
+    try {const ids=JSON.parse(localStorage.getItem(storageKey)||"[]");return Array.isArray(ids)?ids:[];}
+    catch{return [];}
   });
-
-  return (
-    <div className="max-w-6xl mx-auto p-6 w-full flex-1 flex flex-col">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-3xl font-bold">Problems</h1>
-        <div className="relative w-72">
-          <input
-            type="text"
-            placeholder="Search problems..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-gray-800 border border-gray-700 text-gray-200 rounded-full py-2 px-4 pl-10 focus:outline-none focus:ring-2 focus:ring-purple-500 transition-all"
-          />
-          <svg className="w-4 h-4 text-gray-400 absolute left-4 top-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
-          </svg>
+  const [saveWarning,setSaveWarning]=useState(false);
+  const input=useRef<HTMLInputElement>(null);
+  const navigate=useNavigate();
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    const get=(path:string)=>api(path,undefined,ctrl.signal);
+    get("/practice").then(setPractice).catch(()=>{});
+    get("/recommendations/").then(setPicks).catch(()=>{});
+    get("/problems/catalog/overview").then(setSummary).catch(e=>{if(!ctrl.signal.aborted)setError(e.message);});
+    function focus(e:KeyboardEvent){
+      if(e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement!==input.current){
+        e.preventDefault();input.current?.focus();
+      }
+    }
+    window.addEventListener("keydown",focus);
+    return ()=>{ctrl.abort();window.removeEventListener("keydown",focus);};
+  },[]);
+  function toggle(id:string){
+    const next=saved.includes(id)?saved.filter(v=>v!==id):[...saved,id];
+    setSaved(next);
+    try{localStorage.setItem(storageKey,JSON.stringify(next));setSaveWarning(false);}
+    catch{setSaveWarning(true);}
+  }
+  function clear(){setSearch("");setTopic("");setStatus("");setDifficulty("");setOnlySaved(false);}
+  const filterKey=JSON.stringify({search:search.trim(),topic,difficulty:difficulty||null,status:status||null,
+    saved:onlySaved?saved:null});
+  const previous=useRef(filterKey);
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    setLoading(true);
+    const changed=previous.current!==filterKey;
+    previous.current=filterKey;
+    if(changed&&page!==0){setPage(0);return;}
+    const timer=setTimeout(async()=>{
+      try{
+        const data=await api("/problems/catalog",{...JSON.parse(filterKey),skip:page*pageSize,limit:pageSize},ctrl.signal);
+        if(ctrl.signal.aborted)return;
+        if(page && data.total<=page*pageSize){setPage(Math.max(0,Math.ceil(data.total/pageSize)-1));return;}
+        setRows(data.items);setTotal(data.total);
+      }catch(e){if(!ctrl.signal.aborted)setError((e as Error).message);}
+      finally{if(!ctrl.signal.aborted)setLoading(false);}
+    },search?220:0);
+    return ()=>{clearTimeout(timer);ctrl.abort();};
+  },[filterKey,page,search]);
+  async function pickRandom(){
+    try{
+      const {id}=await api("/problems/catalog",{...JSON.parse(filterKey),random:true});
+      if(id)navigate("/problems/"+id);
+    }catch(e){setError((e as Error).message);}
+  }
+  const topics=summary.topics;
+  const solved=Object.values(summary.counts).reduce((sum,c)=>sum+c.solved,0);
+  const available=Object.values(summary.counts).reduce((sum,c)=>sum+c.total,0);
+  const progress=solved/Math.max(available,1);
+  const daily=practice?.daily;
+  const dailyProblem=daily;
+  if(error)return <div className="page-wrap" role="alert">{error} <button className="text-amber-300" onClick={()=>location.reload()}>Retry</button> <button className="ml-4 text-amber-300" onClick={logout}>Sign in again</button></div>;
+  return <div className="page-wrap catalog">
+    <div className="highlights">
+      <section className="challenge">
+        <Summit wide/>
+        <div className="challenge-copy">
+          <div className="eyebrow"><CalendarDays/> Daily challenge</div>
+          <h1>{daily?.title||(loading?"Loading...":"Choose a problem")}</h1>
+          <div className="daily-meta">{dailyProblem&&<><Difficulty level={dailyProblem.difficulty}/><span>{dailyProblem.topics.map(t=>t.name).join(" · ")}</span></>}</div>
+          {daily?<Link to={"/problems/"+daily.id} className="sun-button">{daily.done?"Solved · Revisit":"Solve challenge"}<ArrowRight/></Link>:
+            <a className="sun-button" href="#library">Browse problems <ArrowRight/></a>}
         </div>
-      </div>
-      
-      {recommendations.length > 0 && (
-        <div className="mb-8 p-6 bg-gradient-to-r from-purple-900 to-indigo-900 rounded-lg shadow-lg border border-purple-500/30">
-          <h2 className="text-xl font-bold mb-4 flex items-center"><span className="mr-2">✨</span> AI Recommended For You</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {recommendations.map(rec => (
-              <Link to={`/problems/${rec.id}`} key={rec.id} className="block p-4 bg-gray-900/50 hover:bg-gray-800 rounded border border-gray-700 hover:border-purple-500 transition-all">
-                <div className="flex justify-between items-start mb-2">
-                  <h3 className="font-bold text-blue-400">{rec.title}</h3>
-                  <span className={`text-xs font-bold px-2 py-1 rounded bg-gray-800 ${rec.difficulty === "EASY" ? "text-green-400" : rec.difficulty === "MEDIUM" ? "text-yellow-400" : "text-red-400"}`}>{rec.difficulty}</span>
-                </div>
-                <div className="text-xs text-gray-400">
-                  Growth Match: <span className="font-mono text-purple-400">{rec.match_score}%</span>
-                  <br />
-                  <span className="text-[10px] text-gray-500">Est. Success: {rec.win_probability}%</span>
-                </div>
-              </Link>
-            ))}
+      </section>
+      <section className="progress-box">
+        <div className="progress-header"><h2>Your progress</h2><span title="Consecutive days with an accepted solution, UTC"><Flame/>{practice?.streak??0} day streak</span></div>
+        <div className="progress-body">
+          <div className="solved-ring">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle cx="60" cy="60" r="53" fill="none" stroke="#292f43" strokeWidth="9"/>
+              <circle cx="60" cy="60" r="53" fill="none" pathLength="100" stroke="#ffc16d" strokeLinecap="round" strokeWidth="9"
+                strokeDasharray={progress*100+" 100"} transform="rotate(-90 60 60)" opacity={progress?1:0}/>
+            </svg>
+            <div><b>{solved}</b><span> / {available}</span><small>Solved</small></div>
           </div>
+          <div className="counts">{levels.map(level=><div key={level}><span className={level}>{level.toLowerCase()}</span>
+            <strong>{summary.counts[level]?.solved??0} <small>/ {summary.counts[level]?.total??0}</small></strong></div>)}</div>
         </div>
-      )}
-
-      {/* Topics Filter */}
-      {!loading && allTopics.length > 0 && (
-        <div className="mb-6 flex flex-wrap gap-2">
-          <button
-            onClick={() => setActiveTopic("All")}
-            className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${activeTopic === "All" ? "bg-purple-600 text-white" : "bg-gray-800 text-gray-400 hover:bg-gray-700 hover:text-gray-200"}`}
-          >
-            All Topics
-          </button>
-          {allTopics.map(topic => (
-            <button
-              key={topic}
-              onClick={() => setActiveTopic(topic)}
-              className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${activeTopic === topic ? "bg-purple-600 text-white" : "bg-gray-800 text-gray-400 hover:bg-gray-700 hover:text-gray-200"}`}
-            >
-              {topic}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {loading ? (
-        <div className="text-gray-400 text-center py-12">Loading problems...</div>
-      ) : (
-        <div className="bg-gray-800 rounded-lg shadow-lg border border-gray-700 overflow-hidden">
-          <table className="w-full text-left">
-            <thead className="bg-gray-700 border-b border-gray-600">
-              <tr>
-                <th className="px-6 py-4 font-semibold text-gray-300">Status</th>
-                <th className="px-6 py-4 font-semibold text-gray-300">Title</th>
-                <th className="px-6 py-4 font-semibold text-gray-300">Difficulty</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-700">
-              {filteredProblems.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="px-6 py-8 text-center text-gray-500">
-                    {searchQuery ? "No problems found matching your search." : "No problems found."}
-                  </td>
-                </tr>
-              ) : (
-                filteredProblems.map((prob) => (
-                  <tr key={prob.id} className="hover:bg-gray-750 transition-colors">
-                    <td className="px-6 py-4">
-                      {renderStatus(prob.user_status)}
-                    </td>
-                    <td className="px-6 py-4">
-                      <Link 
-                        to={`/problems/${prob.id}`}
-                        className="text-blue-400 hover:text-blue-300 font-medium block mb-1"
-                      >
-                        {prob.title}
-                      </Link>
-                      <div className="flex flex-wrap gap-1">
-                        {prob.topics?.map(t => (
-                          <span key={t.id} className="text-[10px] bg-gray-700 text-gray-300 px-1.5 py-0.5 rounded">
-                            {t.name}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className={`px-6 py-4 font-medium ${getDifficultyColor(prob.difficulty)}`}>
-                      {prob.difficulty}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
+      </section>
     </div>
-  );
+    <div className="section-head" id="library">
+      <h2>Problems <small>{total}</small></h2>
+      <button className="shuffle" disabled={!total||loading} onClick={pickRandom}><Shuffle/> Pick random</button>
+    </div>
+    <div className="filters">
+      <div className="search"><Search/><input aria-label="Search problems" maxLength={200} placeholder="Search problems or topics" ref={input} value={search} onChange={e=>setSearch(e.target.value)}/>
+        {search?<button aria-label="Clear search" onClick={()=>setSearch("")}><X/></button>:<kbd>/</kbd>}
+      </div>
+      <label><ListFilter/><select aria-label="Topic" value={topic} onChange={e=>setTopic(e.target.value)}><option value="">All topics</option>{topics.map(t=><option key={t}>{t}</option>)}</select><ChevronDown/></label>
+      <label><select aria-label="Difficulty" value={difficulty} onChange={e=>setDifficulty(e.target.value)}><option value="">Difficulty</option>{levels.map(l=><option key={l} value={l}>{l[0]+l.slice(1).toLowerCase()}</option>)}</select><ChevronDown/></label>
+      <label><select aria-label="Status" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Status</option><option value="SOLVED">Solved</option><option value="ATTEMPTED">Attempted</option><option value="TODO">Not started</option></select><ChevronDown/></label>
+      <button className="saved" aria-pressed={onlySaved} onClick={()=>setOnlySaved(!onlySaved)}><Bookmark/> Saved</button>
+    </div>
+    {saveWarning&&<p role="alert">Bookmarks are only available until you reload this page.</p>}
+    <div className="problem-table">
+      <div className="problem-row table-head"><span>Status</span><span>Title</span><span>Topic</span><span>Difficulty</span><span className="sr-only">Bookmark</span></div>
+      {loading?<div role="status" className="empty-table">Loading problems...</div>:!rows.length?
+        <div className="empty-table">No problems found. <button onClick={clear}>Clear filters</button></div>:
+        rows.map(p=><div className="problem-row" key={p.id}>
+          <span className={"state "+p.user_status} title={p.user_status==="SOLVED"?"Solved":p.user_status==="ATTEMPTED"?"Attempted":"Not started"}>
+            {p.user_status==="SOLVED"?<CircleCheck/>:p.user_status==="ATTEMPTED"?<CircleDashed/>:<Circle/>}</span>
+          <Link className="problem-link" to={"/problems/"+p.id}>{p.title}</Link>
+          <div className="topic-list">{p.topics.map(t=><button key={t.id} onClick={()=>setTopic(t.name)}>{t.name}</button>)}</div>
+          <div><Difficulty level={p.difficulty}/></div>
+          <button className="bookmark" aria-label={"Save "+p.title} aria-pressed={saved.includes(p.id)} onClick={()=>toggle(p.id)}><Bookmark/></button>
+        </div>)}
+    </div>
+    {total>pageSize&&<nav className="catalog-pages" aria-label="Problem pages">
+      <button disabled={loading||!page} onClick={()=>setPage(page-1)}>Previous</button>
+      <span aria-live="polite">Page {page+1} of {Math.ceil(total/pageSize)}</span>
+      <button disabled={loading||(page+1)*pageSize>=total} onClick={()=>setPage(page+1)}>Next</button>
+    </nav>}
+    {picks.length>0&&<section className="picks">
+      <h2><Sparkles/> Recommended for you</h2>
+      <div>{picks.map(p=><Link key={p.id} to={"/problems/"+p.id}>
+        <div><Difficulty level={p.difficulty}/><ArrowUpRight/></div><h3>{p.title}</h3>
+        {p.focus&&<p>Practice {p.focus}</p>}
+        {p.match_score!=null&&<p>{p.match_score.toFixed(1)}% match {p.win_probability!=null&&" · "+p.win_probability.toFixed(1)+"% estimated success"}</p>}
+      </Link>)}</div>
+    </section>}
+  </div>;
 }
-
-
-
-
-

@@ -1,0 +1,78 @@
+import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api";
+import { useAuth } from "../contexts/AuthContext";
+
+type Task = {id:string;title:string;points:number};
+type Event = {id:string;title:string;start:string;end:string;state:string;problems:Task[]};
+type Rank = {username:string;score:number;penalty:number;rank:number};
+
+export default function Contests(){
+  const {isAdmin}=useAuth();
+  const [events,setEvents]=useState<Event[]>([]);
+  const [tasks,setTasks]=useState<Task[]>([]);
+  const [selected,setSelected]=useState("");
+  const [board,setBoard]=useState<Rank[]>([]);
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [clock,setClock]=useState(Date.now());
+  useEffect(()=>{
+    if(isAdmin)api("/admin/problems/").then(setTasks).catch(e=>setError(e.message));
+    const timer=setInterval(()=>setClock(Date.now()),1000);
+    return ()=>clearInterval(timer);
+  },[isAdmin]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    async function refresh(){
+      try{
+        const events:Event[]=await api("/contests",undefined,controller.signal);
+        setEvents(events);
+        if(!selected && events.length)setSelected((events.find(e=>e.state==="Live")||events[0]).id);
+        if(selected)setBoard(await api("/contests/"+selected+"/standings",undefined,controller.signal));
+      }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
+    }
+    void refresh();
+    const timer=setInterval(refresh,15000);
+    return ()=>{controller.abort();clearInterval(timer);};
+  },[selected,busy]);
+  const active=events.find(e=>e.id===selected);
+  const remaining=active?Math.max(0,Math.ceil((Date.parse(active.state==="Upcoming"?active.start:active.end)-clock)/1000)):0;
+  return <div className="events page-wrap themed">
+    <h1>Contests</h1>
+    <p>Each problem scores once. Ties use total minutes to solve plus 20 minutes per earlier failed attempt on solved problems.</p>
+    {error&&<p role="alert" className="text-orange-300">{error}</p>}
+    {isAdmin&&<details><summary>Schedule a contest</summary>
+      <form className="grid gap-3" onSubmit={async e=>{
+        e.preventDefault();const form=e.currentTarget;const data=new FormData(form);
+        setBusy(true);setError("");
+        try{
+          const result=await api("/contests",{title:data.get("title"),start:new Date(String(data.get("start"))).toISOString(),
+            end:new Date(String(data.get("end"))).toISOString(),problems:data.getAll("tasks")});
+          setBoard([]);setSelected(result.id);form.reset();
+        }catch(e){setError((e as Error).message);}finally{setBusy(false);}
+      }}>
+        <input name="title" required maxLength={120} placeholder="Contest title"/>
+        <label>Starts <input required name="start" type="datetime-local"/></label>
+        <label>Ends <input required name="end" type="datetime-local"/></label>
+        <div className="max-h-48 overflow-auto">{tasks.map(t=><label className="block" key={t.id}><input name="tasks" value={t.id} type="checkbox"/> {t.title}</label>)}</div>
+        <button className="primary" disabled={busy}>Schedule</button>
+      </form></details>}
+    <div className="event-grid grid md:grid-cols-3 gap-6 mt-6">
+      <aside>{!events.length&&<div className="event-empty">
+        <h2>No upcoming contests</h2><p>Practice a problem while you wait for the next round.</p>
+        <Link className="sun-button" to="/">Browse problems</Link>
+      </div>}{events.map(e=><button key={e.id} aria-pressed={e.id===selected} className="w-full mb-2 justify-between" onClick={()=>{setBoard([]);setSelected(e.id);}}>
+        {e.title}<small>{e.state}</small></button>)}</aside>
+      {active&&<section className="md:col-span-2">
+        <h2>{active.title}</h2>
+        <p>{new Date(active.start).toLocaleString()} – {new Date(active.end).toLocaleString()}</p>
+        {remaining>0&&<p className="text-emerald-300">{active.state==="Upcoming"?"Starts in ":"Remaining "}{Math.floor(remaining/3600)}h {Math.floor(remaining/60)%60}m {remaining%60}s</p>}
+        {active.problems.map(t=><Link className="block text-cyan-300 my-3" key={t.id} to={"/problems/"+t.id+(active.state==="Live"?"?contest="+active.id:"")}>{t.title} · {t.points} pts →</Link>)}
+        <h2>Standings</h2><small>Refreshes every 15 seconds</small>
+        <table className="w-full text-left mt-4"><thead><tr><th>Rank</th><th>Player</th><th>Score</th><th>Minutes</th></tr></thead>
+          <tbody>{board.map(r=><tr key={r.username}><td>{r.rank}</td><td>{r.username}</td><td>{r.score}</td><td>{r.penalty}</td></tr>)}</tbody></table>
+        {!board.length&&<p>No judged entries yet.</p>}
+      </section>}
+    </div>
+  </div>;
+}

@@ -1,10 +1,15 @@
-import { BrowserRouter as Router, Routes, Route, Link, Navigate, useLocation } from "react-router-dom";
-import ProblemList from "./pages/ProblemList";
-import ProblemSolve from "./pages/ProblemSolve";
-import Leaderboard from "./pages/Leaderboard";
-import Admin from "./pages/Admin";
-import Profile from "./pages/Profile";
-import Login from "./pages/Login";
+import { lazy, Suspense } from "react";
+import { BrowserRouter as Router, Routes, Route, Link, NavLink, Navigate, useLocation } from "react-router-dom";
+const ProblemList = lazy(() => import("./pages/ProblemList"));
+const ProblemSolve = lazy(() => import("./pages/ProblemSolve"));
+const Leaderboard = lazy(() => import("./pages/Leaderboard"));
+const Admin = lazy(() => import("./pages/Admin"));
+const Profile = lazy(() => import("./pages/Profile"));
+import "./studio.css";
+import "./theme.css";
+import { Library, Trophy, ChartNoAxesColumn, CircleUserRound, LogOut, Settings2 } from "lucide-react";
+const Contests = lazy(() => import("./pages/Contests"));
+const Login = lazy(() => import("./pages/Login"));
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
@@ -23,44 +28,40 @@ const ProtectedAdminRoute = ({ children }: { children: React.ReactNode }) => {
 const Navbar = () => {
   const { token, isAdmin, logout } = useAuth();
   
-  // Hide navbar entirely if user is not logged in!
+  const { pathname } = useLocation();
   if (!token) return null;
-
-  return (
-    <nav className="bg-[#1e1e1e] p-4 shadow-md flex justify-between items-center border-b border-gray-800">
-      <Link to="/" className="text-xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent hover:opacity-80 transition-opacity">
-        AI-Powered Online Judge
-      </Link>
-      <div className="space-x-6 flex items-center">
-        <Link to="/" className="text-gray-400 hover:text-white transition-colors">Problems</Link>
-        <Link to="/leaderboard" className="text-gray-400 hover:text-white transition-colors">Leaderboard</Link>
-        {!isAdmin && (
-          <Link to="/profile" className="text-gray-400 hover:text-white transition-colors">Profile</Link>
-        )}
-        {isAdmin && (
-          <Link to="/admin" className="text-purple-400 font-semibold hover:text-purple-300 transition-colors">Admin</Link>
-        )}
-        <button onClick={logout} className="text-gray-400 hover:text-red-400 transition-colors">Logout</button>
-      </div>
+  return <header className="topbar"><div className="nav-wrap">
+    <Link className="brand" to="/"><img src="/assets/mark.svg" alt=""/>Online Judge</Link>
+    <nav aria-label="Main navigation">
+      <NavLink to="/" end className={pathname.startsWith("/problems/")?"active":undefined}><Library/>Problems</NavLink>
+      <NavLink to="/contests"><Trophy/>Contests</NavLink>
+      <NavLink to="/leaderboard"><ChartNoAxesColumn/>Leaderboard</NavLink>
     </nav>
-  );
+    <div className="account">
+      {isAdmin?<NavLink to="/admin" aria-label="Admin"><Settings2/><span>Admin</span></NavLink>:<NavLink to="/profile" aria-label="Profile"><CircleUserRound/><span>Profile</span></NavLink>}
+      <button onClick={logout} title="Sign out" aria-label="Sign out"><LogOut/></button>
+    </div>
+  </div></header>;
 };
 
 function App() {
   return (
     <AuthProvider>
       <Router>
-        <div className="min-h-screen bg-[#121212] text-white flex flex-col">
+        <div className="shell min-h-screen flex flex-col">
           <Navbar />
           <main className="flex-1 flex flex-col">
+            <Suspense fallback={<p className="p-6" role="status">Loading...</p>}>
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/" element={<ProtectedRoute><ProblemList /></ProtectedRoute>} />
               <Route path="/problems/:id" element={<ProtectedRoute><ProblemSolve /></ProtectedRoute>} />
+              <Route path="/contests" element={<ProtectedRoute><Contests /></ProtectedRoute>} />
               <Route path="/leaderboard" element={<ProtectedRoute><Leaderboard /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
               <Route path="/admin" element={<ProtectedAdminRoute><Admin /></ProtectedAdminRoute>} />
             </Routes>
+            </Suspense>
           </main>
         </div>
       </Router>
