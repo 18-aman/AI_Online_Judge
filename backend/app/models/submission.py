@@ -4,6 +4,7 @@ from sqlalchemy import Column, Integer, Index, String, DateTime, ForeignKey, Tex
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.core.database import Base
+from app.core.clock import utcnow
 
 class ProblemRevision(Base):
     __tablename__ = "problem_revisions"
@@ -13,7 +14,7 @@ class ProblemRevision(Base):
     checksum = Column(String(64), nullable=False)
     payload = Column(JSON, nullable=False)
     public_ids = Column(JSON, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
     __table_args__ = (Index("ix_problem_version", "problem_id", "number", unique=True),)
 
 
@@ -27,7 +28,7 @@ class GradingJob:
     verdict = Column(String, nullable=True) # Accepted, Wrong Answer, etc.
     results = Column(JSON, nullable=True) # Detailed test case results
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class Submission(GradingJob, Base):

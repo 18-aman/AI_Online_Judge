@@ -4,6 +4,7 @@ from sqlalchemy import CheckConstraint, Column, String, Date, DateTime, Float, F
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.core.database import Base
+from app.core.clock import utcnow
 
 class Contest(Base):
     __tablename__ = "contests"
@@ -76,7 +77,7 @@ class ContestAudit(Base):
     action = Column(String(32), nullable=False)
     reason = Column(Text, nullable=False)
     changes = Column(JSON, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class SimilarityReport(Base):
@@ -96,7 +97,7 @@ class SimilarityReport(Base):
     algorithm = Column(String(32), nullable=False)
     config = Column(JSON, nullable=False)
     status = Column(String(16), nullable=False, default="open", server_default="open")
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
     __table_args__ = (
         Index("ix_similarity_pair", "contest_id", "submission_a", "submission_b", "algorithm", unique=True),
         CheckConstraint("status IN ('open', 'dismissed', 'follow-up')", name="ck_similarity_status"),
@@ -113,4 +114,4 @@ class SimilarityReview(Base):
     admin_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     action = Column(String(16), nullable=False)
     note = Column(Text, nullable=False, default="", server_default="")
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)

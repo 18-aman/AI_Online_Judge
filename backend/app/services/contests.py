@@ -7,8 +7,7 @@ contest: the contest row is locked and the snapshot tables are keyed by contest.
 Ratings are applied in chronological order, so a rated contest waits for every earlier
 rated contest to be finalized first. Corrections are explicit, audited admin actions.
 """
-from datetime import datetime, timezone
-
+from app.core.clock import utcnow
 from app.models import (Contest, ContestAudit, ContestResult, RatingChange, Rejudge,
                         Submission, User)
 
@@ -20,8 +19,6 @@ class NotReady(Exception):
     """Finalization must wait; the message says why."""
 
 
-def utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def standings(contest, entries):

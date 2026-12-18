@@ -112,9 +112,9 @@ class Session:
     session, including room for a custom checker, which then runs without a second reservation.
     """
 
-    def __init__(self, client, image, directory, memory, profile, extra_mb=0):
+    def __init__(self, client, image, directory, memory, profile, extra_mb=0, reserve=True):
         self.client, self.image, self.directory = client, image, directory
-        self.memory, self.profile, self.extra_mb = memory, profile, extra_mb
+        self.memory, self.profile, self.extra_mb, self.reserve = memory, profile, extra_mb, reserve
         self.container = self.reservation = None
         self.started = 0
 
@@ -156,7 +156,7 @@ class Session:
     def _start(self):
         if self.started >= 3:
             raise RuntimeError("runner containers keep failing cleanup")
-        if self.reservation is None:
+        if self.reserve and self.reservation is None:
             self.reservation = budget.reserve(self.memory + self.extra_mb)
             self.reservation.__enter__()
         self.container = self.client.containers.run(
@@ -193,11 +193,10 @@ class Session:
         return _interpret(rc, stdout, stderr, False)
 
 
-def _execute(client, image, directory, command, seconds, memory, build=False, profile=None,
-             session=None, reserved=False):
+def _execute(client, image, directory, command, seconds, memory, build=False, profile=None, session=None):
     if session is not None:
         return session.run(command, seconds)
-    with budget.reserve(memory) if not reserved else nullcontext():
+    with budget.reserve(memory):
         return _container(client, image, directory, command, seconds, memory, build, profile or {})
 
 
@@ -229,15 +228,24 @@ def engine_version():
     return digest.hexdigest()
 
 
-def _check(client, source, input_data, output, image=None, reserved=False):
-    with TemporaryDirectory() as folder:
-        path = Path(folder)
-        path.chmod(0o755)
-        for name, data in (("checker.py", source), ("driver.py", CHECKER_DRIVER),
-                           ("input.txt", input_data), ("output.txt", output)):
-            (path / name).write_text(data, encoding="utf-8", newline="\n")
-        result = _execute(client, image or LANGUAGES["python"]["image"], path, "python -B driver.py", 2, CHECKER_MB,
-                          reserved=reserved)
+class Checker:
+    """A custom checker for one submission, reusing one container across its test cases.
+
+    The checker source is written once; each case writes its input and the program's output
+    beside it. It runs inside the submission's memory reservation (Session extra_mb).
+    """
+
+    def __init__(self, client, source, image, stack):
+        self.path = Path(stack.enter_context(TemporaryDirectory()))
+        self.path.chmod(0o755)
+        for name, data in (("checker.py", source), ("driver.py", CHECKER_DRIVER)):
+            (self.path / name).write_text(data, encoding="utf-8", newline="\n")
+        self.session = stack.enter_context(Session(client, image, self.path, CHECKER_MB, {}, reserve=False))
+
+    def __call__(self, input_data, output):
+        for name, data in (("input.txt", input_data), ("output.txt", output)):
+            (self.path / name).write_text(data, encoding="utf-8", newline="\n")
+        result = _execute(None, None, self.path, "python -B driver.py", 2, CHECKER_MB, session=self.session)
         if result.get("output") not in ("yes", "no"):
             raise ValueError("Checker failed or returned invalid output")
         return result["output"] == "yes"
@@ -306,6 +314,9 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
 
             session = stack.enter_context(Session(client, image, path, memory_limit, runtime,
                                                   CHECKER_MB if custom_checker_code is not None else 0))
+            checker = None
+            if custom_checker_code is not None:
+                checker = Checker(client, custom_checker_code, checker_image or LANGUAGES["python"]["image"], stack)
             for tc in test_cases:
                 if heartbeat and not heartbeat():
                     return {"status": "Internal Judge Error", "results": []}
@@ -336,7 +347,7 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
                     if signature_schema and custom_checker_code is None:
                         expected = normalize_output(signature_schema, tc.expected_output, legacy_expected=True)
                     correct = (actual == expected if custom_checker_code is None else
-                               _check(client, custom_checker_code, tc.input_data, actual, checker_image, reserved=True))
+                               checker(tc.input_data, actual))
                     result["status"] = "Accepted" if correct else "Wrong Answer"
                     if not correct:
                         result["expected"] = expected

@@ -25,7 +25,7 @@ backend/venv/Scripts/python.exe deploy/local.py up --seed
 
 Open [the local judge](http://127.0.0.1:18180) and register. The optional `--seed` flag adds three examples only to an empty problem catalog. The launcher builds the site with `VITE_API_URL=/api`, applies migrations and starts the API, a recovery process and a Celery worker with two execution threads. Use Ctrl+C in the launch terminal and then `backend/venv/Scripts/python.exe deploy/local.py stop` to stop the database services. Volumes persist. Do not run a separate Vite build into the same dist directory while serving the site.
 
-The launcher creates private credentials in `deploy/.env.local`. Keep this file out of Git and shared folders and retain it with your database. A new password file cannot sign in to a previously initialized database. PostgreSQL uses 55435, Redis uses 16380 and HTTP uses 18180. If Windows reserves the Redis port, set `JUDGE_REDIS_PORT` in `deploy/.env.local` to a free port before launching. The older development Compose setup below uses different ports. Check port 5433 for conflicts before using that setup.
+The launcher creates private credentials in `deploy/.env.local`. Keep this file out of Git and shared folders and retain it with your database. A new password file cannot sign in to a previously initialized database. PostgreSQL uses 55435, Redis uses 16380 and HTTP uses 18180. If Windows reserves the Redis port, set `JUDGE_REDIS_PORT` in `deploy/.env.local` to a free port before launching.
 
 ### Interview practice
 
@@ -66,43 +66,26 @@ An advanced, distributed code execution platform and competitive programming jud
 
 ## Development setup
 
-To run this project locally, you will need **Docker Desktop**, **Node.js**, and **Python 3.13 (tested locally)**.
+You need **Docker Desktop**, **Node.js** and **Python 3.13**.
 
-### 1. Start the Databases (Docker)
-Ensure Docker is running, then spin up the PostgreSQL and Redis containers:
-```bash
-docker-compose up -d
-```
-
-### 2. Start the Backend API
-Open a terminal, navigate to the backend, configure your virtual environment, and start the FastAPI server:
 ```bash
 cd backend
 python -m venv venv
 # Windows: .\venv\Scripts\activate | Mac/Linux: source venv/bin/activate
 pip install -r requirements.txt
-# On a clean checkout, copy .env.example to .env and configure SECRET_KEY before startup.
-python -m alembic upgrade head
-uvicorn app.main:app --reload --port 8000
+cd ../deploy
+python local.py dev --seed      # --seed adds three example problems to an empty database
 ```
 
-### 3. Start the Celery Worker (Code Execution Engine)
-Open a **new** terminal, activate the same virtual environment, and start the worker:
-```bash
-cd backend
-# Windows: .\venv\Scripts\activate | Mac/Linux: source venv/bin/activate
-celery -A app.worker.celery_app worker --loglevel=info --pool=threads --concurrency=2
-```
-The thread pool shares one build cache and one memory budget within the worker process.
+`local.py dev` starts PostgreSQL and Redis from `deploy/compose.yaml`, applies migrations, and runs the API with auto-reload on http://127.0.0.1:8000, together with the worker and dispatcher. It uses the same database and generated secrets as `local.py up`, so `backend/.env` needs no database settings. In a second terminal, start the frontend:
 
-### 4. Start the Frontend
-The API defaults to http://localhost:8000. Set `VITE_API_URL` in `frontend/.env.local` to change it.
-Open a **new** terminal, install the dependencies, and run the React app:
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
+
+The frontend calls http://localhost:8000 by default. Set `VITE_API_URL` in `frontend/.env.local` to change it. Press Ctrl+C to stop the services, and run `python local.py stop` to stop PostgreSQL and Redis. Earlier versions used a root `docker-compose.yml` on port 5433. It has been removed, and `backend/.env.example` describes the settings that remain.
 
 ## 🔒 Environment Variables
 Set a private `SECRET_KEY` shared by API processes. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without one, development sessions expire on process restart. Configure `GROQ_API_KEY` to enable AI features. The worker uses `REDIS_URL`.

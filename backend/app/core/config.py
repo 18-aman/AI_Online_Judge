@@ -1,15 +1,15 @@
 import os
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "AI-Powered Online Judge"
     
     # Database
-    POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
+    POSTGRES_USER: str = os.getenv("POSTGRES_USER", "judge")
     POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "postgres")
     POSTGRES_SERVER: str = os.getenv("POSTGRES_SERVER", "127.0.0.1")
-    POSTGRES_PORT: str = os.getenv("POSTGRES_PORT", "5433")
-    POSTGRES_DB: str = os.getenv("POSTGRES_DB", "online_judge")
+    POSTGRES_PORT: str = os.getenv("POSTGRES_PORT", "55435")
+    POSTGRES_DB: str = os.getenv("POSTGRES_DB", "judge")
     
     @property
     def DATABASE_URL(self) -> str:
@@ -29,8 +29,6 @@ class Settings(BaseSettings):
     # "baseline" (default) or "xgboost". Switch only after evaluate_recommender.py favours it.
     RECOMMENDER: str = "baseline"
     
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()

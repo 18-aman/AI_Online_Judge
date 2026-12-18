@@ -21,6 +21,7 @@ from app.models.submission import Submission
 from app.models.user import User
 from app.services import recommender
 from app.services.catalog import listed
+from app.core.clock import utcnow
 
 router = APIRouter()
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "../../recommendation_model.json")
@@ -77,7 +78,7 @@ def get_recommendations(db: Session = Depends(get_db), current_user: User = Depe
 
 
 def log_impressions(db, user_id, problem_ids, algorithm):
-    since = datetime.utcnow() - timedelta(days=1)
+    since = utcnow() - timedelta(days=1)
     recent = {pid for pid, in db.query(RecommendationEvent.problem_id).filter(
         RecommendationEvent.user_id == user_id, RecommendationEvent.algorithm == algorithm,
         RecommendationEvent.shown_at >= since)}
@@ -98,9 +99,9 @@ def opened(problem_id: UUID, db: Session = Depends(get_db), current_user: User =
     event = db.query(RecommendationEvent).filter(
         RecommendationEvent.user_id == current_user.id, RecommendationEvent.problem_id == problem_id,
         RecommendationEvent.opened_at.is_(None),
-        RecommendationEvent.shown_at >= datetime.utcnow() - timedelta(days=7)).order_by(
+        RecommendationEvent.shown_at >= utcnow() - timedelta(days=7)).order_by(
         RecommendationEvent.shown_at.desc()).first()
     if event:
-        event.opened_at = datetime.utcnow()
+        event.opened_at = utcnow()
         db.commit()
     return {}

@@ -1,4 +1,12 @@
-"""Launch the production frontend build, API and worker on this computer only."""
+"""Run the judge on this computer only.
+
+  up      build the frontend and serve it with the API, worker and dispatcher on port 18180
+  dev     the same services for development: API with auto-reload on port 8000, for
+          `npm run dev` in frontend/ (no build, CORS open to the Vite dev server)
+  stop    stop PostgreSQL and Redis; status prints queue and worker health; check validates
+Both up and dev use deploy/compose.yaml and the secrets generated in deploy/.env.local,
+so backend/.env needs no database settings.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -52,7 +60,7 @@ def prepare():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["up","stop","check","status"])
+    parser.add_argument("action", choices=["up","dev","stop","check","status"])
     parser.add_argument("--seed", action="store_true", help="Add three example problems to an empty database")
     parser.add_argument("--skip-build", action="store_true", help="Reuse an existing build made with VITE_API_URL=/api")
     args = parser.parse_args()
@@ -73,6 +81,12 @@ def main():
     subprocess.run(COMPOSE+["config","--quiet"], check=True)
     if args.action == "check":
         return
+    if args.action == "dev":
+        # Development: allow the Vite origin and API docs; keep rate limits off.
+        os.environ["HARDENED"] = "false"
+        services(args.seed)
+        run([["uvicorn","app.main:app","--host","127.0.0.1","--port","8000","--reload"]])
+        return
     if not args.skip_build:
         npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
         if not npm:
@@ -82,16 +96,25 @@ def main():
         subprocess.run([npm,"run","build"],cwd=FRONTEND,env=dict(env,VITE_API_URL="/api"),check=True)
     if not (FRONTEND/"dist"/"monaco"/"vs"/"loader.js").is_file():
         raise RuntimeError("Missing frontend build or local editor")
+    services(args.seed)
+    run([["uvicorn","app.site:site","--host","127.0.0.1","--port","18180","--no-proxy-headers"]])
+
+
+def services(seed):
+    """Start PostgreSQL and Redis, then apply migrations (and optionally seed)."""
     subprocess.run(COMPOSE+["up","-d","--wait"],check=True)
     subprocess.run([sys.executable,"-m","alembic","upgrade","head"],cwd=BACKEND,check=True)
-    if args.seed:
+    if seed:
         subprocess.run([sys.executable,"-c","from sample_problems import seed; seed()"],cwd=BACKEND,check=True)
+
+
+def run(servers):
+    """Run the dispatcher, worker and the given servers until one exits or Ctrl+C."""
     children=[]
     try:
         for cmd in (["app.dispatch"],
                     ["celery","-A","app.worker.celery_app","worker","--pool=threads",
-                     "--concurrency", os.environ["JUDGE_THREADS"], "--loglevel=warning"],
-                    ["uvicorn","app.site:site","--host","127.0.0.1","--port","18180","--no-proxy-headers"]):
+                     "--concurrency", os.environ["JUDGE_THREADS"], "--loglevel=warning"], *servers):
             children.append(subprocess.Popen([sys.executable,"-m",*cmd],cwd=BACKEND))
         while all(child.poll() is None for child in children):
             time.sleep(1)

@@ -25,6 +25,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from app.services import recommender
+from app.core.clock import utcnow
 
 WINDOW = timedelta(days=7)
 ATTEMPTS = 3
@@ -137,7 +138,7 @@ def evaluate(db):
                       RecommendationEvent.shown_at, RecommendationEvent.opened_at).all()
     report = compare(examples(rows, level, topics_of))
     report["impressions"] = funnel(events, rows)
-    report["generated_at"] = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    report["generated_at"] = utcnow().isoformat(timespec="seconds") + "Z"
     return report
 
 

@@ -46,6 +46,7 @@ class Problem(Base):
     topics = relationship("Topic", secondary="problem_topics", backref="problems")
 
 class TestCase(Base):
+    __test__ = False  # a database model, not a test class: keeps pytest from collecting it
     __tablename__ = "test_cases"
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)

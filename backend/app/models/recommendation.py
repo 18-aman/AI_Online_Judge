@@ -5,6 +5,7 @@ from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.database import Base
+from app.core.clock import utcnow
 
 
 class RecommendationEvent(Base):
@@ -20,6 +21,6 @@ class RecommendationEvent(Base):
     problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), nullable=False)
     algorithm = Column(String(32), nullable=False)
     rank = Column(Integer, nullable=False)
-    shown_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    shown_at = Column(DateTime, default=utcnow, nullable=False)
     opened_at = Column(DateTime, nullable=True)
     __table_args__ = (Index("ix_recommendation_user_shown", "user_id", "shown_at"),)

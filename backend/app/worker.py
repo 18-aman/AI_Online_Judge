@@ -12,6 +12,7 @@ from app.models.problem import Problem
 from app.models.submission import Submission, ProblemRevision, Rejudge
 from app.services.revisions import grading_args
 from app.services.judge import run_code_in_docker
+from app.core.clock import utcnow
 
 celery_app = Celery(
     "online_judge_worker",
@@ -86,8 +87,6 @@ MAX_ATTEMPTS = 3
 LEASE = timedelta(minutes=5)
 
 
-def utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @celery_app.task(name="execute_submission", acks_late=True, reject_on_worker_lost=True, ignore_result=True)

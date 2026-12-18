@@ -17,12 +17,11 @@ from app.models.user import UserRole
 from app.services.catalog import embargoed_ids, listed, require_open
 from app.services.revisions import capture
 from app.services.contests import ALGORITHM, entries, outstanding, rate_field, standings, state  # noqa: F401 (rate_field re-exported)
+from app.core.clock import utcnow
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
 
-def utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Message(BaseModel):

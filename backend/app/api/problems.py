@@ -18,6 +18,7 @@ from app.schemas.problem import ProblemResponse, ProblemDetailResponse, TestCase
 from app.api.deps import get_current_user
 from app.models.contest import Contest, ContestProblem
 from app.services.catalog import require_open
+from app.core.clock import utcnow
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -93,8 +94,6 @@ def submit_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session =
         db.commit()
     return {"submission_id": str(sid), "status": "PENDING"}
 
-def utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def live_entry(db, contest_id, problem_id):
