@@ -82,6 +82,23 @@ test("run the examples, then submit right and wrong answers", async ({ page }) =
   await expect(page.getByRole("heading", { name: /Wrong Answer/ })).toBeVisible({ timeout: 60_000 });
 });
 
+test("an interview round survives a reload", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "Count the vowels", exact: true }).click();
+  await page.getByRole("button", { name: "Interview" }).click();
+  await page.getByLabel("Interview duration").selectOption("45");
+  await page.getByRole("button", { name: "Start interview" }).click();
+  const plan = page.getByLabel("1. Explain your approach and expected complexity");
+  await plan.fill("Scan the word once and count vowels in a set: O(n) time, O(1) space.");
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Interview" }).click();
+  await expect(plan).toHaveValue(/Scan the word once/);
+  await expect(page.getByText(/^4[45]:\d\d$/)).toBeVisible();
+  await page.getByRole("button", { name: "Reset round" }).click();
+  await expect(page.getByRole("button", { name: "Start interview" })).toBeVisible();
+});
+
 test("drafts are saved on the device and survive a reload", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: "Largest rise", exact: true }).click();

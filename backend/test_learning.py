@@ -172,6 +172,45 @@ class ApiTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_interview_rounds_resume_after_a_reload(self):
+        problem = self.problems[0]
+        sub = Submission(user_id=self.user.id, problem_id=problem.id, language="python", code="print(1)",
+                         status="COMPLETED", verdict="Accepted", results=[{"status": "Accepted"}])
+        self.db.add(sub)
+        self.db.commit()
+        current = f"/interview/sessions/current?problem_id={problem.id}"
+        self.assertIsNone(self.client.get(current).json())
+        started = self.client.post("/interview/sessions", json={"problem_id": str(problem.id), "minutes": 45}).json()
+        self.assertEqual((started["minutes"], started["status"]), (45, "open"))
+        self.assertTrue(started["started_at"].endswith("Z"))
+        sid = started["id"]
+        self.client.patch(f"/interview/sessions/{sid}", json={"plan": "Read once, print the sum."})
+        self.assertEqual(self.client.get(current).json()["plan"], "Read once, print the sum.")
+        step = {"submission_id": str(sub.id), "approach": "Read once, print the sum.", "session_id": sid}
+        question = self.client.post("/interview", json=step).json()
+        resumed = self.client.get(current).json()
+        self.assertEqual(resumed["question"]["text"], question["text"])
+        self.assertEqual((resumed["question"]["verdict"], resumed["question"]["passed"]), ("Accepted", 1))
+        self.client.patch(f"/interview/sessions/{sid}", json={"answer": "Constant memory, one pass."})
+        self.assertEqual(self.client.get(current).json()["answer"], "Constant memory, one pass.")
+        self.client.post("/interview", json={**step, "question": question["text"], "answer": "Constant memory, one pass."})
+        done = self.client.get(current).json()
+        self.assertEqual((done["status"], done["feedback"]["kind"]), ("complete", "prompt"))
+        # A finished round accepts no more edits; a new round replaces it; reset clears it.
+        self.assertEqual(self.client.patch(f"/interview/sessions/{sid}", json={"answer": "late"}).status_code, 404)
+        again = self.client.post("/interview/sessions", json={"problem_id": str(problem.id)}).json()
+        self.assertNotEqual(again["id"], sid)
+        self.assertEqual(self.client.get(current).json()["id"], again["id"])
+        self.client.post(f"/interview/sessions/{again['id']}/reset")
+        self.assertIsNone(self.client.get(current).json())
+        other = User(email="other@example.com", username="other", password_hash="unused")
+        self.db.add(other)
+        self.db.commit()
+        third = self.client.post("/interview/sessions", json={"problem_id": str(problem.id)}).json()
+        app.dependency_overrides[get_current_user] = lambda: other
+        self.assertEqual(self.client.patch(f"/interview/sessions/{third['id']}", json={"plan": "x"}).status_code, 404)
+        self.assertEqual(self.client.post("/interview", json={**step, "session_id": third["id"]}).status_code, 404)
+
     def test_admin_edits_editorials(self):
         from app.api.deps import get_current_admin_user
         app.dependency_overrides[get_current_admin_user] = lambda: self.user

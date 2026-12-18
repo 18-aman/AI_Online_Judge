@@ -1,4 +1,6 @@
+from typing import Literal
 from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from groq import Groq
 from pydantic import BaseModel, Field
@@ -7,7 +9,9 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.models import User, Submission
+from app.models import Problem, Submission, User
+from app.models.interview import InterviewSession
+from app.services.catalog import require_open
 
 router = APIRouter()
 
@@ -18,10 +22,31 @@ class Round(BaseModel):
     question: str = Field("", max_length=1500)
     answer: str = Field("", max_length=4000)
     use_ai: bool = False
+    session_id: UUID | None = None
 
 
 @router.post("/interview")
 def interview(data: Round, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """One interview step. With session_id, the question or feedback is saved with the round."""
+    session = None
+    if data.session_id:
+        session = _open_session(db, data.session_id, user)
+        problem = db.query(Submission.problem_id).filter_by(id=data.submission_id, user_id=user.id).scalar()
+        if problem != session.problem_id:
+            raise HTTPException(409, "Use a submission for this interview's problem.")
+    result = _conduct(data, user, db)
+    if session:
+        if data.answer.strip():
+            session.answer, session.status = data.answer, "complete"
+            session.feedback, session.feedback_kind, session.feedback_mode = result["text"], result["kind"], result["mode"]
+        else:
+            session.plan, session.submission_id = data.approach, data.submission_id
+            session.question, session.question_kind, session.question_mode = result["text"], result["kind"], result["mode"]
+        db.commit()
+    return result
+
+
+def _conduct(data, user, db):
     row = db.query(Submission).filter_by(id=data.submission_id, user_id=user.id).first()
     if not row or not row.problem:
         raise HTTPException(404, "Submission unavailable")
@@ -68,3 +93,82 @@ def interview(data: Round, user: User = Depends(get_current_user), db: Session =
     except Exception:
         result["mode"] = "Practice prompt: the AI provider did not respond"
     return result
+
+
+class Start(BaseModel):
+    problem_id: UUID
+    minutes: Literal[15, 30, 45, 60] = 30
+
+
+class Draft(BaseModel):
+    plan: str | None = Field(None, max_length=4000)
+    answer: str | None = Field(None, max_length=4000)
+
+
+def _open_session(db, session_id, user):
+    session = db.query(InterviewSession).filter_by(id=session_id, user_id=user.id, status="open").first()
+    if not session:
+        raise HTTPException(404, "Interview round unavailable. Start a new round.")
+    return session
+
+
+def _view(session, db):
+    if not session:
+        return None
+    submission = db.get(Submission, session.submission_id) if session.submission_id else None
+    return {"id": session.id, "problem_id": session.problem_id, "minutes": session.minutes,
+            "started_at": session.started_at.isoformat() + "Z", "status": session.status, "plan": session.plan,
+            "submission_id": session.submission_id, "answer": session.answer,
+            "question": None if session.question is None else {
+                "text": session.question, "kind": session.question_kind, "mode": session.question_mode,
+                "verdict": submission.verdict if submission else None,
+                "passed": sum(r.get("status") == "Accepted" for r in (submission.results or [])) if submission else 0,
+                "total": len(submission.results or []) if submission else 0},
+            "feedback": None if session.feedback is None else {
+                "text": session.feedback, "kind": session.feedback_kind, "mode": session.feedback_mode}}
+
+
+@router.get("/interview/sessions/current")
+def current_session(problem_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The latest round for this problem that is open or just completed, to resume after a reload."""
+    require_open(db, problem_id, user)
+    session = db.query(InterviewSession).filter(
+        InterviewSession.user_id == user.id, InterviewSession.problem_id == problem_id,
+        InterviewSession.status.in_(["open", "complete"])).order_by(InterviewSession.started_at.desc()).first()
+    return _view(session, db)
+
+
+@router.post("/interview/sessions", status_code=201)
+def start_session(data: Start, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Start a round. Any unfinished round for the same problem is abandoned."""
+    require_open(db, data.problem_id, user)
+    if not db.get(Problem, data.problem_id):
+        raise HTTPException(404, "Problem unavailable.")
+    db.query(InterviewSession).filter_by(user_id=user.id, problem_id=data.problem_id).filter(
+        InterviewSession.status.in_(["open", "complete"])).update({"status": "abandoned"}, synchronize_session=False)
+    session = InterviewSession(user_id=user.id, problem_id=data.problem_id, minutes=data.minutes)
+    db.add(session)
+    db.commit()
+    return _view(session, db)
+
+
+@router.patch("/interview/sessions/{session_id}")
+def save_draft(session_id: UUID, data: Draft, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Autosave the plan or the answer while the round is open."""
+    session = _open_session(db, session_id, user)
+    if data.plan is not None:
+        session.plan = data.plan
+    if data.answer is not None:
+        session.answer = data.answer
+    db.commit()
+    return {"saved": True}
+
+
+@router.post("/interview/sessions/{session_id}/reset")
+def reset_session(session_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = db.query(InterviewSession).filter_by(id=session_id, user_id=user.id).first()
+    if not session:
+        raise HTTPException(404, "Interview round unavailable.")
+    session.status = "abandoned"
+    db.commit()
+    return {"reset": True}

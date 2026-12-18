@@ -1,6 +1,6 @@
 export const API_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 
-export async function api(path: string, body?: unknown, signal?: AbortSignal, method?: "PUT" | "DELETE") {
+export async function api(path: string, body?: unknown, signal?: AbortSignal, method?: "PUT" | "PATCH" | "DELETE") {
   const response = await fetch(API_URL + path, {
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: { Authorization: "Bearer " + localStorage.getItem("token"), "Content-Type": "application/json" },

@@ -215,7 +215,7 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
           {coachError&&<p role="alert" className="text-amber-300">Coach unavailable: {coachError}</p>}
           <ReactMarkdown>{hint||"Ask for a guiding question, a technique, then a concrete next step. Your code is sent to the configured AI provider."}</ReactMarkdown>
         </>}
-        {!contest&&<div hidden={panel!=="Interview"}><Interview submission={submission} start={()=>setSubmission(undefined)}/></div>}
+        {!contest&&<div hidden={panel!=="Interview"}><Interview problem={path.split("/").pop()!} submission={submission} start={()=>setSubmission(undefined)}/></div>}
         {panel==="Insights"&&!contest&&insights&&<>
           <p>{insights.players} {insights.players===1?"player has":"players have"} tried this problem and {insights.solvers} solved it
             {insights.acceptance!=null&&<> · {Math.round(insights.acceptance*100)}% of judged submissions accepted</>}.</p>
