@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api";
+import { api, stream } from "../api";
 import { useAuth } from "../contexts/AuthContext";
 import Similarity from "./Similarity";
 
@@ -21,6 +21,7 @@ export default function Contests(){
   const [tasks,setTasks]=useState<Task[]>([]);
   const [selected,setSelected]=useState("");
   const [standings,setStandings]=useState<Standings>();
+  const [live,setLive]=useState(false);
   const [audit,setAudit]=useState<Audit[]>([]);
   const [notice,setNotice]=useState("");
   const [error,setError]=useState("");
@@ -38,12 +39,29 @@ export default function Contests(){
         const events:Event[]=await api("/contests",undefined,controller.signal);
         setEvents(events);
         if(!selected && events.length)setSelected((events.find(e=>e.state==="Live")||events[0]).id);
-        if(selected)setStandings(await api("/contests/"+selected+"/standings",undefined,controller.signal));
       }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
     }
     void refresh();
-    const timer=setInterval(refresh,15000);
+    const timer=setInterval(refresh,30000);
     return ()=>{controller.abort();clearInterval(timer);};
+  },[selected,busy]);
+  useEffect(()=>{
+    // Standings arrive as they change. If the stream drops, read once and reconnect.
+    if(!selected)return;
+    const controller=new AbortController();
+    (async()=>{
+      while(!controller.signal.aborted){
+        try{
+          await stream("/contests/"+selected+"/standings/stream",data=>{setStandings(data);setLive(true);},controller.signal);
+        }catch{
+          if(controller.signal.aborted)return;
+          setLive(false);
+          try{setStandings(await api("/contests/"+selected+"/standings",undefined,controller.signal));}catch{/* retried below */}
+        }
+        await new Promise(resolve=>setTimeout(resolve,3000));
+      }
+    })();
+    return ()=>controller.abort();
   },[selected,busy]);
   const active=events.find(e=>e.id===selected);
   const board=standings?.rows??[];
@@ -97,7 +115,7 @@ export default function Contests(){
         <h2>Standings</h2>
         <small>{standings?.final?"Final results"
           :standings?.state==="Awaiting results"?"Provisional · "+standings.pending+" awaiting judgment"+(standings.failed?" · "+standings.failed+" failed to grade":"")
-          :"Provisional · refreshes every 15 seconds"}</small>
+          :live?"Provisional · updates live":"Provisional · reconnecting for live updates"}</small>
         <table className="w-full text-left mt-4"><thead><tr><th>Rank</th><th>Player</th><th>Score</th><th>Minutes</th></tr></thead>
           <tbody>{board.map(r=><tr key={r.username}><td>{r.rank}</td><td>{r.username}</td><td>{r.score}</td><td>{r.penalty}</td></tr>)}</tbody></table>
         {!board.length&&<p>No judged entries yet.</p>}

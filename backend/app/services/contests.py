@@ -8,6 +8,7 @@ Ratings are applied in chronological order, so a rated contest waits for every e
 rated contest to be finalized first. Corrections are explicit, audited admin actions.
 """
 from app.core.clock import utcnow
+from app.services.live import announce
 from app.models import (Contest, ContestAudit, ContestResult, RatingChange, Rejudge,
                         Submission, User)
 
@@ -224,6 +225,7 @@ def finalize_due(session_factory):
                 finalize(db, cid)
                 db.commit()
                 finalized.append(cid)
+                announce(cid)
             except NotReady:
                 db.rollback()
     return finalized

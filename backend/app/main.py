@@ -27,7 +27,9 @@ app.add_middleware(
 )
 
 from app.api.practice import router as practice_router
+from app.api.live import router as live_router
 app.include_router(practice_router, tags=["Practice"])
+app.include_router(live_router, tags=["Practice"])
 
 from app.api.auth import router as auth_router
 from app.api.problems import router as problems_router

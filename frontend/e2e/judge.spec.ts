@@ -4,7 +4,8 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 const ADMIN = { email: "admin@e2e.test", password: "E2e-admin-pass1" };
 const PLAYER = { email: "player@e2e.test", password: "E2e-player-pass1" };
 const PAIR_SUM = "class Solution:\n    def pairSum(self, a: int, b: int) -> int:\n        return a + b\n";
-const WRONG = "class Solution:\n    def pairSum(self, a: int, b: int) -> int:\n        return a - b\n";
+const RISE = "class Solution:\n    def largestRise(self, prices):\n        low, best = prices[0], 0\n        for p in prices:\n            low = min(low, p)\n            best = max(best, p - low)\n        return best\n";
+const WRONG ="class Solution:\n    def pairSum(self, a: int, b: int) -> int:\n        return a - b\n";
 
 async function signIn(page: Page, who = PLAYER) {
   await page.goto("/login");
@@ -85,6 +86,31 @@ test("drafts are saved on the device and survive a reload", async ({ page }) => 
   await page.reload();
   await page.waitForFunction(() => (window as any).monaco?.editor.getModels().length > 0);
   expect(await page.evaluate(() => (window as any).monaco.editor.getModels().at(-1).getValue())).toBe(draft);
+});
+
+test("contest standings update live without a reload", async ({ page, browser, request }, testInfo) => {
+  test.setTimeout(120_000);
+  const admin = await adminApi(request);
+  const title = "E2E live " + Date.now();
+  await admin.schedule(title, "practice", -30, 900, "Largest rise");
+  // The admin watches the standings in one session...
+  await signIn(page, ADMIN);
+  await page.getByRole("link", { name: "Contests" }).click();
+  await page.getByRole("button", { name: new RegExp(title) }).click();
+  await expect(page.getByText("Provisional · updates live")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "e2e-player" })).toHaveCount(0);
+  // ...while the player solves the problem in another.
+  const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
+  const player = await context.newPage();
+  await signIn(player);
+  await player.getByRole("link", { name: "Contests" }).click();
+  await player.getByRole("button", { name: new RegExp(title) }).click();
+  await player.getByRole("link", { name: /Largest rise/ }).click();
+  await setCode(player, RISE);
+  await player.getByRole("button", { name: "Submit to contest" }).click();
+  await expect(player.getByText(/4\/4 passed/)).toBeVisible({ timeout: 60_000 });
+  await context.close();
+  await expect(page.getByRole("cell", { name: "e2e-player" })).toBeVisible({ timeout: 20_000 });
 });
 
 test("a practice contest runs from entry to final standings", async ({ page, request }) => {

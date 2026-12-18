@@ -11,6 +11,7 @@ from app.api.deps import get_current_admin_user
 from app.core.database import get_db
 from app.models import Contest, ContestAudit, Rejudge, Submission, User
 from app.services.contests import NotReady, correct, finalize, state, utcnow
+from app.services.live import announce
 from app.services.revisions import capture
 
 router = APIRouter(dependencies=[Depends(get_current_admin_user)])
@@ -31,6 +32,7 @@ def finalize_contest(contest_id: uuid.UUID, request: FinalizeRequest, db: Sessio
         db.rollback()
         raise HTTPException(409, str(exc)) from exc
     db.commit()
+    announce(contest_id)
     return {"id": contest.id, "state": state(contest)}
 
 
@@ -97,6 +99,7 @@ def correct_contest(contest_id: uuid.UUID, request: Correction, db: Session = De
         db.rollback()
         raise HTTPException(409, str(exc)) from exc
     db.commit()
+    announce(contest_id)
     return {"id": contest_id, "corrected": True}
 
 

@@ -12,6 +12,7 @@ from app.models.problem import Problem
 from app.models.submission import Submission, ProblemRevision, Rejudge
 from app.services.revisions import grading_args
 from app.services.judge import run_code_in_docker
+from app.services.live import announce
 from app.core.clock import utcnow
 
 celery_app = Celery(
@@ -103,6 +104,8 @@ def execute_submission(submission_id: str, rejudge=False):
         row = db.get(model, sid)
         submission = db.get(Submission, row.submission_id) if rejudge else row
         owner = str(submission.user_id) if submission.user_id else None
+        # A rejudge never changes official standings; only a correction does.
+        contest_id = None if rejudge else submission.contest_id
         provenance = dict(row.runner or {})
         attempt = row.attempts
         wait_ms = max(0, round((utcnow() - row.created_at).total_seconds() * 1000)) if attempt == 1 and row.created_at else None
@@ -145,5 +148,7 @@ def execute_submission(submission_id: str, rejudge=False):
             "runner": provenance or None,
             "results": None if retry else result["results"],
         })
+    if saved and contest_id:
+        announce(contest_id)
     if saved and not execute_submission.request.called_directly:
         record("rejudge" if rejudge else "submit", args[0], result, time.monotonic() - start, wait_ms)
