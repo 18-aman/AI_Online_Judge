@@ -10,7 +10,8 @@ export default defineConfig({
   timeout: 90_000,
   expect: { timeout: 20_000 },
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
+  // On CI, "github" turns each failure into a check annotation, readable without the logs.
+  reporter: process.env.CI ? [["list"], ["github"], ["html", { open: "never" }]] : "list",
   globalTeardown: "./e2e/teardown.ts",
   use: { baseURL: "http://127.0.0.1:18182", trace: "retain-on-failure", ...devices["Desktop Chrome"] },
   webServer: {
