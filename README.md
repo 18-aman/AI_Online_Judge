@@ -183,7 +183,9 @@ The local launcher reads these optional settings from `deploy/.env.local` or the
 | `JUDGE_MEMORY_MB` | 2048 | Combined container memory reservations per worker, from 2048 to 16384 MiB |
 | `JUDGE_CACHE_MB` | 64 | Build artifact budget per worker, from 0 (disabled) to 512 MiB |
 
-Allow additional memory for Docker, the database, Redis, the worker and admin reference generation. The budget applies to one process. A 2048 MiB case runs alone under the default budget. Each case still gets a fresh container and its own execution limits.
+Allow additional memory for Docker, the database, Redis, the worker and admin reference generation. The budget applies to one process. A 2048 MiB case runs alone under the default budget. A submission holds its reservation, plus 128 MiB when the problem has a custom checker, until all of its cases finish.
+
+Compilation runs in its own container. The test cases of one submission then share a single runner container, and each case runs as a fresh process with its own time, output and file-size limits. Before every case, the runner kills anything the previous case left running, empties `/tmp` and `/dev/shm`, and checks that both are empty. If that check fails or the container has stopped, the case runs in a new container. System V IPC and POSIX message queues are turned off because they outlive processes. The container keeps no network, a read-only root filesystem, no capabilities and the problem's memory limit. Its keep-alive process runs as a different user from the submission, so the submission cannot stop it. `test_judge.DockerTests` checks that leftover files and processes never reach the next case, and that a memory-limit breach or a fork bomb does not affect later cases.
 
 Run and Submit reuse successful builds for the same account, generated source, runtime configuration and Docker image ID. The in-memory cache uses a 15-minute validity window, a 128-entry limit and a 16 MiB limit per build. Restarting the worker clears it. Python skips compilation. Ruby, PHP and JavaScript reuse successful syntax checks. Test inputs, answers and verdicts are never cached. The preview result includes `metrics.cache`, `metrics.build_ms` and `metrics.total_ms`. These wall times include container setup and exclude queue wait.
 
@@ -198,15 +200,15 @@ Sample results from a Windows laptop running Docker Desktop: 300 players, 20 rat
 | Measurement | Median |
 | --- | --- |
 | Start one runner container | 680 ms |
-| Each extra test case (Python) | 620 ms |
-| Python submission, 10 test cases | 6.3 s |
-| C++ compile | 1.2 s |
+| Each extra test case (Python) | 620 ms before sharing a container, 165 ms after |
+| Python submission, 10 test cases | 6.3 s before, 2.3 s after |
+| C++ compile | 1.2 to 2.4 s |
 | Provisional standings | 42 ms |
 | Finalize one rated contest | 270 ms (210 ms first, 405 ms twentieth) |
 | Final standings / ratings table | 8 ms / 13 ms |
 | Correction replaying 20 rated contests | 4.8 s |
 
-Container start-up accounts for nearly all of each test case's cost, because every case runs in a fresh container. Contest and rating queries are small by comparison.
+These measurements showed that container start-up accounted for nearly all of each test case's cost, which led to sharing one runner container per submission. Contest and rating queries are small by comparison. Docker Desktop timings vary by about 30% between runs.
 
 ### Problem versions and rejudging
 
@@ -283,7 +285,7 @@ New admin problems use version 2. Enter one JSON argument array per test case on
 
 Choose how many leading cases to make public. The default of zero keeps the entire batch hidden. Repeating identical inputs and outputs with the same visibility adds no duplicates. Conflicting output or visibility for an existing input rejects the batch.
 
-Drafts persist in browser local storage per account, language and problem. Clearing site data removes them. History shows your last 30 submissions for the current problem. Press Ctrl or Cmd + Enter to run, add Shift to submit, and use Escape to exit focus mode. Times include process startup and exclude container creation. Memory is the container peak when the host exposes it. The daily challenge and streak roll over at midnight UTC.
+Drafts persist in browser local storage per account, language and problem. Clearing site data removes them. History shows your last 30 submissions for the current problem. Press Ctrl or Cmd + Enter to run, add Shift to submit, and use Escape to exit focus mode. Times include process startup and exclude container creation. Memory is the runner container's peak so far in the submission when the host exposes it, so a case shows at least the figure of the case before it; the largest value is the submission's peak. The daily challenge and streak roll over at midnight UTC.
 
 Admins schedule public practice contests in the Contests tab. Only submissions made through the contest link during the event count. Each solved task earns 100 points once. Earlier failed attempts on solved tasks add 20 penalty minutes each. Ties share rank. Ratings begin at 1200 and use averaged pairwise Elo changes with K=32 after a contest ends. Standings and ratings reflect late judging results. Practice problems, coaching and discussions remain available, so these contests are intended for learning.
 

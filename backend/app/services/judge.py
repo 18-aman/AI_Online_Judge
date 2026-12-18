@@ -2,7 +2,8 @@ import logging
 import hashlib
 import json
 from functools import lru_cache
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import ExitStack, nullcontext
 from time import perf_counter
 from app.services.resources import builds, budget
 from pathlib import Path
@@ -15,6 +16,7 @@ from app.services.contract import normalize_output, wire_input
 from app.services.generator import generate_executable_wrapper
 
 log = logging.getLogger(__name__)
+CHECKER_MB = 128
 CHECKER_DRIVER = """
 from pathlib import Path
 from checker import check
@@ -43,42 +45,177 @@ exit "$rc"
 """
 
 
-def _execute(client, image, directory, command, seconds, memory, build=False, profile=None):
-    with budget.reserve(memory):
+# Each test case in a shared runner container starts here, as the same unprivileged user as
+# the submission. kill -1 reaches every process of that user (whatever the previous case
+# left running) and nothing else: the container's init and keep-alive run as a different
+# user. Then the writable areas are emptied and verified before the program starts. The
+# header gains the cgroup OOM-kill count before and after the run, so MLE is detectable
+# although the container itself survives.
+SESSION_RUNNER = r"""
+n=0
+while :; do
+    kill -9 -1 2>/dev/null
+    left=0
+    for p in /proc/[0-9]*; do
+        [ "${p#/proc/}" = "$$" ] && continue
+        [ -O "$p" ] && left=1
+    done
+    [ "$left" = 0 ] && break
+    n=$((n+1)); [ "$n" -ge 100 ] && { echo unclean; exit 250; }
+    sleep 0.01
+done
+rm -rf /tmp/* /tmp/.[!.]* /tmp/..?* /dev/shm/* /dev/shm/.[!.]* /dev/shm/..?* 2>/dev/null
+[ -z "$(ls -A /tmp)" ] && [ -z "$(ls -A /dev/shm)" ] || { echo unclean; exit 250; }
+ooms() { cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | sed -n 's/^oom_kill //p'; }
+before=$(ooms)
+""" + RUNNER.replace('echo "$(( (finish-start)/1000000 )) $peak"',
+                     'after=$(ooms)\necho "$(( (finish-start)/1000000 )) $peak ${before:-x} ${after:-x}"')
+assert SESSION_RUNNER.count("after=$(ooms)") == 1
+KEEPALIVE_USER = "65533:65533"
+RUN_USER = "65534:65534"
+# Turn off System V IPC and POSIX message queues: they outlive processes, so a test case
+# could leave data for the next one. /dev/shm stays available and is emptied before each case.
+NO_IPC = {"kernel.shmmax": "0", "kernel.shmall": "0", "kernel.msgmni": "0",
+          "kernel.sem": "0 0 0 0", "fs.mqueue.queues_max": "0"}
+
+
+def _limits(seconds, memory, build, profile):
+    tmp_mb = profile.get("build_tmp_mb", 64) if build else 64
+    return dict(tmpfs={"/tmp": f"rw,nosuid,nodev,size={tmp_mb}m,mode=1777"},
+                mem_limit=f"{memory}m", memswap_limit=f"{memory}m", nano_cpus=1_000_000_000,
+                network_disabled=True, cap_drop=["ALL"], security_opt=["no-new-privileges"])
+
+
+def _interpret(rc, stdout, stderr, build):
+    header, _, output = stdout.partition(b"\n")
+    elapsed, peak = map(int, header.split()[:2])
+    stats = {"runtime_ms": elapsed, "memory_kb": peak // 1024 or None}
+    if rc == 124:
+        return {**stats, "status": "Time Limit Exceeded"}
+    if rc == 153:
+        return {**stats, "status": "Output Limit Exceeded"}
+    if rc:
+        error = stderr.decode("utf-8", "replace").strip()
+        return {**stats, "status": "Compilation Error" if build else "Runtime Error",
+                "error": error or f"Process exited with code {rc}"}
+    return {**stats, "output": output.decode("utf-8", "replace").strip()}
+
+
+class Session:
+    """One runner container per submission; each test case runs as a fresh process inside it.
+
+    Starting a container costs about as much as a whole short test case, so the run phase
+    reuses one. Before each test case SESSION_RUNNER kills every process the submission left,
+    empties /tmp and /dev/shm, and checks both; if that fails, or the container stopped, the
+    case runs in a new container instead (at most three per submission). Limits, read-only
+    root, no network and dropped capabilities are the same as for single-use containers. Memory is reserved once for the
+    session, including room for a custom checker, which then runs without a second reservation.
+    """
+
+    def __init__(self, client, image, directory, memory, profile, extra_mb=0):
+        self.client, self.image, self.directory = client, image, directory
+        self.memory, self.profile, self.extra_mb = memory, profile, extra_mb
+        self.container = self.reservation = None
+        self.started = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self._discard()
+        if self.reservation is not None:
+            self.reservation.__exit__(None, None, None)
+            self.reservation = None
+
+    def _discard(self):
+        if self.container is not None:
+            try:
+                self.container.remove(force=True)
+            except docker.errors.APIError:
+                log.warning("Could not remove runner container %s", self.container.id)
+            self.container = None
+
+    def _exec(self, script, args, seconds):
+        api = self.client.api
+        exec_id = api.exec_create(self.container.id, ["sh", "-c", script, "judge", *args],
+                                  user=RUN_USER, workdir="/app")["Id"]
+        # timeout inside the script bounds the program; this bounds the call itself.
+        pool = ThreadPoolExecutor(1)
+        try:
+            stdout, stderr = pool.submit(api.exec_start, exec_id, demux=True).result(timeout=seconds + 10)
+        except FutureTimeout:
+            self._discard()
+            raise
+        finally:
+            pool.shutdown(wait=False)
+        return api.exec_inspect(exec_id)["ExitCode"], stdout or b"", stderr or b""
+
+    def _start(self):
+        if self.started >= 3:
+            raise RuntimeError("runner containers keep failing cleanup")
+        if self.reservation is None:
+            self.reservation = budget.reserve(self.memory + self.extra_mb)
+            self.reservation.__enter__()
+        self.container = self.client.containers.run(
+            self.image, command=["sh", "-c", "while :; do sleep 600; done"], init=True,
+            user=KEEPALIVE_USER, volumes={str(self.directory): {"bind": "/app", "mode": "ro"}},
+            working_dir="/app", read_only=True, pids_limit=67, sysctls=NO_IPC, detach=True,
+            **_limits(0, self.memory, False, self.profile))
+        self.started += 1
+
+    def run(self, command, seconds):
+        args = [str(seconds), command, str(self.profile.get("run_file_kb", 2048))]
+        while True:
+            if self.container is None:
+                self._start()
+            try:
+                rc, stdout, stderr = self._exec(SESSION_RUNNER, args, seconds)
+            except docker.errors.APIError:
+                # The container stopped (for example its keep-alive was OOM-killed): replace it.
+                log.warning("Replacing a runner container that stopped")
+                self._discard()
+                continue
+            if rc == 250 and stdout.strip() == b"unclean":
+                # Leftovers could not be removed: never run the next case beside them.
+                log.warning("Discarding runner container after failed cleanup")
+                self._discard()
+                continue
+            break
+        header = stdout.partition(b"\n")[0].split()
+        if len(header) == 4 and header[2].isdigit() and header[3].isdigit():
+            if int(header[3]) > int(header[2]):
+                return {"status": "Memory Limit Exceeded"}
+        elif rc == 137 and not stdout:
+            return {"status": "Memory Limit Exceeded"}
+        return _interpret(rc, stdout, stderr, False)
+
+
+def _execute(client, image, directory, command, seconds, memory, build=False, profile=None,
+             session=None, reserved=False):
+    if session is not None:
+        return session.run(command, seconds)
+    with budget.reserve(memory) if not reserved else nullcontext():
         return _container(client, image, directory, command, seconds, memory, build, profile or {})
 
 
 def _container(client, image, directory, command, seconds, memory, build, profile):
-    tmp_mb = profile.get("build_tmp_mb", 64) if build else 64
     # The CLR reserves a sparse memory-backed file at startup. Bound actual writes
     # with tmpfs and the container memory limit, and enforce the same log cap.
     file_kb = profile.get("build_file_kb" if build else "run_file_kb", 2048)
     container = client.containers.run(
         image, command=["sh", "-c", RUNNER, "judge", str(seconds), command, str(file_kb)],
         volumes={str(directory): {"bind": "/app", "mode": "rw" if build else "ro"}},
-        working_dir="/app", user="65534:65534", read_only=True,
-        tmpfs={"/tmp": f"rw,nosuid,nodev,size={tmp_mb}m,mode=1777"},
-        mem_limit=f"{memory}m", memswap_limit=f"{memory}m",
-        nano_cpus=1_000_000_000, pids_limit=64, network_disabled=True,
-        cap_drop=["ALL"], security_opt=["no-new-privileges"], detach=True,
-    )
+        working_dir="/app", user=RUN_USER, read_only=True, pids_limit=64, detach=True,
+        **_limits(seconds, memory, build, profile))
     try:
         rc = container.wait(timeout=seconds + 10)["StatusCode"]
         container.reload()
         if container.attrs["State"].get("OOMKilled"):
             return {"status": "Memory Limit Exceeded"}
-        header, _, output = container.logs(stderr=False).partition(b"\n")
-        elapsed, peak = map(int, header.split())
-        stats = {"runtime_ms": elapsed, "memory_kb": peak // 1024 or None}
-        if rc == 124:
-            return {**stats, "status": "Time Limit Exceeded"}
-        if rc == 153:
-            return {**stats, "status": "Output Limit Exceeded"}
-        if rc:
-            error = container.logs(stdout=False).decode("utf-8", "replace").strip()
-            return {**stats, "status": "Compilation Error" if build else "Runtime Error",
-                    "error": error or f"Process exited with code {rc}"}
-        return {**stats, "output": output.decode("utf-8", "replace").strip()}
+        return _interpret(rc, container.logs(stderr=False), container.logs(stdout=False), build)
     finally:
         container.remove(force=True)
 
@@ -92,14 +229,15 @@ def engine_version():
     return digest.hexdigest()
 
 
-def _check(client, source, input_data, output, image=None):
+def _check(client, source, input_data, output, image=None, reserved=False):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         path.chmod(0o755)
         for name, data in (("checker.py", source), ("driver.py", CHECKER_DRIVER),
                            ("input.txt", input_data), ("output.txt", output)):
             (path / name).write_text(data, encoding="utf-8", newline="\n")
-        result = _execute(client, image or LANGUAGES["python"]["image"], path, "python -B driver.py", 2, 128)
+        result = _execute(client, image or LANGUAGES["python"]["image"], path, "python -B driver.py", 2, CHECKER_MB,
+                          reserved=reserved)
         if result.get("output") not in ("yes", "no"):
             raise ValueError("Checker failed or returned invalid output")
         return result["output"] == "yes"
@@ -115,13 +253,14 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
     start = perf_counter()
     metrics = {"cache": "bypass", "build_ms": 0}
     results = []
-    client = None
+    client = session = None
     try:
         client = docker.from_env()
         runtime = LANGUAGES[language]
         image = runtime["image"]
         filename, compile_cmd, run_cmd = runtime["file"], runtime["build"], runtime["run"]
-        with TemporaryDirectory() as folder:
+        # The stack closes the runner session before the directory it mounts is deleted.
+        with TemporaryDirectory() as folder, ExitStack() as stack:
             path = Path(folder)
             path.chmod(0o777 if compile_cmd else 0o755)
             source = generate_executable_wrapper(signature_schema, language, code)
@@ -165,6 +304,8 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
                             except OSError:
                                 log.warning("Skipping unavailable build artifact for %s", language)
 
+            session = stack.enter_context(Session(client, image, path, memory_limit, runtime,
+                                                  CHECKER_MB if custom_checker_code is not None else 0))
             for tc in test_cases:
                 if heartbeat and not heartbeat():
                     return {"status": "Internal Judge Error", "results": []}
@@ -174,7 +315,8 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
                     return {"status": "Invalid Input", "results": [{"status": "Invalid Input",
                             "error": "Input does not match the function signature."}]}
                 (path / "input.txt").write_text(payload, encoding="utf-8", newline="\n")
-                result = _execute(client, image, path, run_cmd + " < input.txt", time_limit, memory_limit, profile=runtime)
+                result = _execute(client, image, path, run_cmd + " < input.txt", time_limit, memory_limit, profile=runtime,
+                                  session=session)
                 result["id"] = str(tc.id)
                 if "output" in result:
                     actual = result["output"]
@@ -194,7 +336,7 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
                     if signature_schema and custom_checker_code is None:
                         expected = normalize_output(signature_schema, tc.expected_output, legacy_expected=True)
                     correct = (actual == expected if custom_checker_code is None else
-                               _check(client, custom_checker_code, tc.input_data, actual, checker_image))
+                               _check(client, custom_checker_code, tc.input_data, actual, checker_image, reserved=True))
                     result["status"] = "Accepted" if correct else "Wrong Answer"
                     if not correct:
                         result["expected"] = expected
@@ -204,6 +346,8 @@ def run_code_in_docker(language, code, test_cases, time_limit, custom_checker_co
         return {"status": "Internal Judge Error", "results": []}
     finally:
         metrics["total_ms"] = round((perf_counter() - start) * 1000)
+        if session is not None:
+            metrics["containers"] = session.started
         log.info("judge language=%s cache=%s build_ms=%d total_ms=%d cases=%d", language,
                  metrics["cache"], metrics["build_ms"], metrics["total_ms"], len(results))
         if client is not None:

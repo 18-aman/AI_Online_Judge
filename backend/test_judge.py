@@ -186,6 +186,50 @@ else Console.Write("3");"""
                 result = run_code_in_docker(lang, bad, [sample()], 5)
                 self.assertEqual(result["status"], "Compilation Error", result)
 
+    # Test cases of one submission share a runner container. These check that nothing
+    # one case leaves behind reaches the next, and that failures do not leak either.
+    LEFTOVERS = """
+import os, subprocess, sys
+seen = [f"{d}/{n}" for d in ("/tmp", "/dev/shm") for n in os.listdir(d) if n not in ("out", "err")]
+for p in os.listdir("/proc"):
+    if p.isdigit() and int(p) != os.getpid():
+        try:
+            if b"leftover-marker" in open(f"/proc/{p}/cmdline", "rb").read():
+                seen.append("process " + p)
+        except OSError:
+            pass
+open("/tmp/.left", "w").write("x")
+open("/dev/shm/left", "w").write("x")
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "leftover-marker"],
+                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(input() if not seen else "leak " + " ".join(seen))
+"""
+
+    def test_cases_do_not_see_each_other(self):
+        result = run_code_in_docker("python", self.LEFTOVERS, [sample(1), sample(2), sample(3)], 2)
+        self.assertEqual([r["status"] for r in result["results"]], ["Accepted"] * 3, result)
+        self.assertEqual(result["metrics"]["containers"], 1)
+
+    def test_memory_limit_then_next_case(self):
+        code = "n = int(input())\nb = bytearray(n * 1024 * 1024)\nprint(n)"
+        result = run_code_in_docker("python", code, [sample(1), sample(200), sample(2)], 2, memory_limit=64)
+        self.assertEqual([r["status"] for r in result["results"]],
+                         ["Accepted", "Memory Limit Exceeded", "Accepted"], result)
+
+    def test_fork_bomb_then_next_case(self):
+        code = ("import os\nn = input()\nwhile n == '3':\n    try:\n        os.fork()\n"
+                "    except OSError:\n        pass\nprint(n)")
+        result = run_code_in_docker("python", code, [sample(3), sample(1), sample(2)], 1)
+        self.assertEqual([r["status"] for r in result["results"]],
+                         ["Time Limit Exceeded", "Accepted", "Accepted"], result)
+
+    def test_checker_at_full_budget(self):
+        # The session reserves the checker's memory too, so a 2048 MiB problem cannot deadlock.
+        result = run_code_in_docker("python", "print(int(input()) + 1)", [sample(), sample(2)], 2,
+                                    "def check(data, output): return int(data)+1 == int(output)",
+                                    memory_limit=2048)
+        self.assertEqual(result["status"], "Accepted", result)
+
     def test_java(self):
         code = "public class Main {public static void main(String[] a) throws Exception {System.out.print((char)System.in.read());}}"
         result = run_code_in_docker("java", code, [sample()], 2)
