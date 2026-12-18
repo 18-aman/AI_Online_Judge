@@ -37,12 +37,12 @@ export default function Editorials() {
   return <div className="flex-1 overflow-auto p-6 grid gap-6 lg:grid-cols-2">
     <section className="flex flex-col gap-3">
       <label className="flex flex-col gap-1">Problem
-        <select value={selected} onChange={e => { if (text === saved || confirm("Discard unsaved changes?")) setSelected(e.target.value); }}>
+        <select className="bg-gray-800 text-gray-200" value={selected} onChange={e => { if (text === saved || confirm("Discard unsaved changes?")) setSelected(e.target.value); }}>
           {problems.map(p => <option key={p.id} value={p.id}>{p.title}{p.published ? "" : " (draft)"}</option>)}
         </select>
       </label>
       <label className="flex flex-col gap-1 flex-1">Editorial (Markdown). Players see it only after solving the problem.
-        <textarea className="min-h-[24rem] font-mono" maxLength={20000} value={text} onChange={e => setText(e.target.value)} />
+        <textarea className="min-h-[24rem] font-mono bg-gray-800 text-gray-200" maxLength={20000} value={text} onChange={e => setText(e.target.value)} />
       </label>
       <div className="flex gap-3 items-center">
         <button className="primary" disabled={busy || !selected || text === saved} onClick={save}>Save editorial</button>
