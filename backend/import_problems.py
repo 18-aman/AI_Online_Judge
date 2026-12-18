@@ -8,12 +8,14 @@ A package is one folder:
   tests/          NAME.in with NAME.out; names starting with "sample" are public, others hidden.
                   Tests are ordered by name, samples first.
   checker.py      optional custom checker: def check(input_text, output_text) -> bool
+  editorial.md    optional explanation, shown to a player after they solve the problem
   solution.py     optional reference solution in Python, used by --verify
 
 Every package is validated before anything is written: limits, signature, each input against
 the signature, and each expected output against the return type. With --verify, the reference
 solution must be Accepted by the real judge (Docker) on every test. A problem whose title
-already exists is skipped, so importing the same folder twice is safe; edit existing problems
+already exists is skipped, so importing the same folder twice is safe (use --editorials to
+fill in editorials for existing problems that have none); edit existing problems
 in the admin console, where revisions keep past verdicts reproducible.
 
 Usage (from backend/, with the database settings in the environment, for example inside
@@ -84,7 +86,9 @@ def load(folder):
     if not any(not t["hidden"] for t in tests):
         raise PackageError(f"{title}: add at least one public sample test (tests/sample-*.in)")
     solution = folder / "solution.py"
-    return {"folder": folder.name, "title": title, "difficulty": meta["difficulty"], "topics": topics,
+    editorial = folder / "editorial.md"
+    return {"editorial": editorial.read_text(encoding="utf-8").strip() if editorial.exists() else None,
+            "folder": folder.name, "title": title, "difficulty": meta["difficulty"], "topics": topics,
             "statement": statement, "time_limit": float(time_limit), "memory_limit": memory_limit,
             "signature": signature, "checker": checker_code, "tests": tests,
             "solution": solution.read_text(encoding="utf-8") if solution.exists() else None}
@@ -106,11 +110,19 @@ def verify(package):
     return max((r.get("runtime_ms") or 0 for r in result["results"]), default=0)
 
 
-def store(db, package, draft):
-    """Add one validated package. Returns False when the title already exists."""
+def store(db, package, draft, editorials=False):
+    """Add one validated package. Returns "imported", "editorial added" or "skipped".
+
+    With editorials, an existing problem that has no editorial gets the package's one;
+    nothing else about an existing problem changes.
+    """
     from app.models import Problem, TestCase, Topic
-    if db.query(Problem.id).filter(Problem.title == package["title"]).first():
-        return False
+    existing = db.query(Problem).filter(Problem.title == package["title"]).first()
+    if existing:
+        if editorials and package["editorial"] and not existing.editorial:
+            existing.editorial = package["editorial"]
+            return "editorial added"
+        return "skipped"
     topics = []
     for name in dict.fromkeys(t.strip() for t in package["topics"]):
         topic = db.query(Topic).filter(Topic.name == name).first() or Topic(name=name)
@@ -118,11 +130,12 @@ def store(db, package, draft):
     db.add(Problem(title=package["title"], description=package["statement"], difficulty=package["difficulty"],
                    time_limit=package["time_limit"], memory_limit=package["memory_limit"],
                    signature_schema=package["signature"], published=not draft, topics=topics,
+                   editorial=package["editorial"],
                    has_custom_checker=package["checker"] is not None, checker_code=package["checker"],
                    test_cases=[TestCase(input_data=t["input"], expected_output=t["expected"], is_hidden=t["hidden"])
                                for t in package["tests"]]))
     db.flush()
-    return True
+    return "imported"
 
 
 def folders(root):
@@ -136,6 +149,8 @@ def main(argv=None):
     parser.add_argument("--verify", action="store_true", help="require each reference solution to pass (needs Docker)")
     parser.add_argument("--draft", action="store_true", help="import as drafts hidden from players")
     parser.add_argument("--dry-run", action="store_true", help="validate only; write nothing")
+    parser.add_argument("--editorials", action="store_true",
+                        help="also add editorials to existing problems that have none")
     args = parser.parse_args(argv)
     packages, errors = [], []
     for folder in folders(args.path):
@@ -157,11 +172,10 @@ def main(argv=None):
         return 0
     from app.core.database import SessionLocal
     with SessionLocal() as db:
-        added = [p["title"] for p in packages if store(db, p, args.draft)]
+        outcomes = [(p["title"], store(db, p, args.draft, args.editorials)) for p in packages]
         db.commit()
-    for package in packages:
-        print(("imported  " if package["title"] in added else "skipped   ") + package["title"]
-              + ("" if package["title"] in added else " (title exists)"))
+    for title, outcome in outcomes:
+        print(f"{outcome:<16}{title}" + (" (title exists)" if outcome == "skipped" else ""))
     return 0
 
 

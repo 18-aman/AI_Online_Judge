@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { configureTypeScript } from "../utils/nodeTypes";
 import Editor from "@monaco-editor/react";
 import ReactMarkdown from "react-markdown";
-import { Clock3, Cpu, Maximize2, Minimize2, Play, Send, MessagesSquare, History, Sparkles, Terminal, MessageCircle } from "lucide-react";
+import { Clock3, Cpu, Maximize2, Minimize2, Play, Send, MessagesSquare, History, Sparkles, Terminal, MessageCircle, Lightbulb } from "lucide-react";
 import { api, accountKey } from "../api";
 import { generateBoilerplate } from "../utils/boilerplateGenerator";
 
@@ -19,7 +19,10 @@ type Result = {status:string; results?:Case[]};
 type Attempt = {version?:number|null; id:string; language:string; verdict:string; status:string; created_at:string};
 type Comment = {id:string; username:string; body:string};
 import { languages, type Signature } from "../utils/boilerplateGenerator";
-const panels = [["Console",Terminal],["History",History],["Coach",Sparkles],["Interview",MessagesSquare],["Discuss",MessageCircle]] as const;
+const panels = [["Console",Terminal],["History",History],["Coach",Sparkles],["Interview",MessagesSquare],["Discuss",MessageCircle],["Insights",Lightbulb]] as const;
+type Insights = {players:number; solvers:number; submissions:number; acceptance:number|null; solved:boolean;
+  languages:{language:string; solutions:number}[]; editorial:string|null;
+  runtime:{language:string; yours_ms:number; players:number; median_ms:number; faster_than:number}|null};
 
 export default function ProblemSolve() {
   const {id} = useParams();
@@ -49,6 +52,7 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
   const [old,setOld] = useState<{language:string;code:string}>();
   const [hint,setHint] = useState("");
   const [coachError,setCoachError] = useState("");
+  const [insights,setInsights] = useState<Insights>();
   const [level,setLevel] = useState(1);
   const [comments,setComments] = useState<Comment[]>([]);
   const [message,setMessage] = useState("");
@@ -85,6 +89,9 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
   useEffect(()=>{
     const controller = new AbortController();
     if(busy)return;
+    if(panel==="Insights")
+      api(path+"/insights",undefined,controller.signal).then(setInsights)
+        .catch(e=>{if(!controller.signal.aborted)setNotice(e.message);});
     if(panel==="History" || panel==="Discuss"){
       const historyTab = panel==="History";
       api(path+(historyTab?"/history":"/comments"),undefined,controller.signal)
@@ -186,7 +193,7 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
       <div className="grip" onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))setHeight(Math.max(130,Math.min(window.innerHeight-e.clientY,window.innerHeight*.58)));}}/>
       {problem.assistance===false&&<p className="text-sm text-amber-300 px-3">Rated contest: the AI coach and discussion are off until the contest ends.</p>}
-      <div className="bar tabs">{panels.filter(([name])=>!(contest&&name==="Interview")&&!(problem.assistance===false&&(name==="Coach"||name==="Discuss"))).map(([name,Icon])=><button key={name} aria-pressed={panel===name} onClick={()=>{setPanel(name);setNotice("");}}><Icon/>{name}</button>)}<small role="status">{busy}</small></div>
+      <div className="bar tabs">{panels.filter(([name])=>!(contest&&(name==="Interview"||name==="Insights"))&&!(problem.assistance===false&&(name==="Coach"||name==="Discuss"))).map(([name,Icon])=><button key={name} aria-pressed={panel===name} onClick={()=>{setPanel(name);setNotice("");}}><Icon/>{name}</button>)}<small role="status">{busy}</small></div>
       <div className="output" style={{height}}>
         {notice&&<p role="alert">{notice}</p>}
         {panel==="Console"&&<>
@@ -209,6 +216,17 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
           <ReactMarkdown>{hint||"Ask for a guiding question, a technique, then a concrete next step. Your code is sent to the configured AI provider."}</ReactMarkdown>
         </>}
         {!contest&&<div hidden={panel!=="Interview"}><Interview submission={submission} start={()=>setSubmission(undefined)}/></div>}
+        {panel==="Insights"&&!contest&&insights&&<>
+          <p>{insights.players} {insights.players===1?"player has":"players have"} tried this problem and {insights.solvers} solved it
+            {insights.acceptance!=null&&<> · {Math.round(insights.acceptance*100)}% of judged submissions accepted</>}.</p>
+          {insights.languages.length>0&&<p className="text-sm">Accepted solutions: {insights.languages.map(l=>l.language+" "+l.solutions).join(" · ")}</p>}
+          {!insights.solved&&insights.editorial==null?<p>Solve the problem to unlock the editorial and see how your runtime compares.</p>:<>
+            {insights.runtime&&<p>Your fastest {insights.runtime.language} solution takes {insights.runtime.yours_ms} ms on its slowest test.
+              The median among {insights.runtime.players} {insights.runtime.language} {insights.runtime.players===1?"player":"players"} is {insights.runtime.median_ms} ms;
+              you are faster than {Math.round(insights.runtime.faster_than*100)}% of them.</p>}
+            <h3>Editorial</h3>
+            {insights.editorial?<ReactMarkdown>{insights.editorial}</ReactMarkdown>:<p>No editorial has been written for this problem yet.</p>}</>}
+        </>}
         {panel==="Discuss"&&<>
           <form onSubmit={async e=>{e.preventDefault();setNotice("");setBusy("Posting");try{await api(path+"/comments",{body:message});setMessage("");}catch(e){setNotice((e as Error).message);}finally{setBusy("");}}}>
             <textarea aria-label="Comment" value={message} onChange={e=>setMessage(e.target.value)} maxLength={2000} placeholder="Discuss the approach with other learners"/>

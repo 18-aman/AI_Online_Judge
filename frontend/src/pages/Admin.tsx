@@ -15,6 +15,7 @@ interface Problem {
 
 import Performance from "./Performance";
 import Rejudge from "./Rejudge";
+import Editorials from "./Editorials";
 
 export default function Admin() {
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -34,7 +35,7 @@ export default function Admin() {
   const [checkerCode, setCheckerCode] = useState("def check(input_data: str, user_output: str) -> bool:\n    # Write your logic here\n    # Return True if the user's output is correct\n    return False\n");
   const [isSavingChecker, setIsSavingChecker] = useState(false);
   
-  const [activeTab, setActiveTab] = useState<'create' | 'testcases' | 'performance' | 'rejudge'>('create');
+  const [activeTab, setActiveTab] = useState<'create' | 'testcases' | 'performance' | 'rejudge' | 'editorials'>('create');
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newDifficulty, setNewDifficulty] = useState("EASY");
@@ -220,10 +221,14 @@ export default function Admin() {
           className={"px-4 py-2 rounded font-bold " + (activeTab==="rejudge" ? "bg-purple-600" : "text-gray-400 hover:text-white")}>
           Rejudge
         </button>
+        <button onClick={() => setActiveTab("editorials")} aria-pressed={activeTab==="editorials"}
+          className={"px-4 py-2 rounded font-bold " + (activeTab==="editorials" ? "bg-purple-600" : "text-gray-400 hover:text-white")}>
+          Editorials
+        </button>
       </div>
 
       <div className="admin-columns flex flex-1 overflow-hidden">
-        {activeTab === 'rejudge' ? <Rejudge/> : activeTab === 'performance' ? <Performance/> : activeTab === 'create' ? (
+        {activeTab === 'editorials' ? <Editorials/> : activeTab === 'rejudge' ? <Rejudge/> : activeTab === 'performance' ? <Performance/> : activeTab === 'create' ? (
           <div className="w-full max-w-3xl mx-auto p-8 overflow-y-auto">
             <h2 className="text-2xl font-bold mb-6 text-purple-400">Create New Problem</h2>
             <div className="space-y-4">

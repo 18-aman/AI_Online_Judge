@@ -69,8 +69,8 @@ class ImportTests(unittest.TestCase):
         self.db.add(Topic(name="Arithmetic"))
         self.db.commit()
         loaded = imp.load(package(self.tmp.name))
-        self.assertTrue(imp.store(self.db, loaded, draft=True))
-        self.assertFalse(imp.store(self.db, loaded, draft=False))
+        self.assertEqual(imp.store(self.db, loaded, draft=True), "imported")
+        self.assertEqual(imp.store(self.db, loaded, draft=False), "skipped")
         self.db.commit()
         problem = self.db.query(Problem).one()
         self.assertFalse(problem.published)
@@ -78,11 +78,24 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.db.query(Topic).count(), 1)
         self.assertEqual([c.is_hidden for c in problem.test_cases], [False, True])
 
+    def test_editorials_fill_only_missing_ones(self):
+        folder = package(self.tmp.name)
+        imp.store(self.db, imp.load(folder), draft=False)
+        (folder / "editorial.md").write_text("Add them.", encoding="utf-8")
+        loaded = imp.load(folder)
+        self.assertEqual(imp.store(self.db, loaded, draft=False), "skipped")
+        self.assertIsNone(self.db.query(Problem).one().editorial)
+        self.assertEqual(imp.store(self.db, loaded, draft=False, editorials=True), "editorial added")
+        self.assertEqual(self.db.query(Problem).one().editorial, "Add them.")
+        (folder / "editorial.md").write_text("Changed.", encoding="utf-8")
+        imp.store(self.db, imp.load(folder), draft=False, editorials=True)
+        self.assertEqual(self.db.query(Problem).one().editorial, "Add them.")
+
     def test_repository_problems_are_valid(self):
         loaded = [imp.load(folder) for folder in imp.folders(REPO_PROBLEMS)]
         self.assertGreaterEqual(len(loaded), 10)
         self.assertEqual(len({p["title"] for p in loaded}), len(loaded))
-        self.assertTrue(all(p["solution"] for p in loaded))
+        self.assertTrue(all(p["solution"] and p["editorial"] for p in loaded))
 
 
 if __name__ == "__main__":

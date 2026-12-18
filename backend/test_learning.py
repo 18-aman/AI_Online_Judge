@@ -139,6 +139,49 @@ class ApiTests(unittest.TestCase):
         opened = self.db.query(RecommendationEvent).filter(RecommendationEvent.opened_at.isnot(None)).all()
         self.assertEqual([str(e.problem_id) for e in opened], [str(picks[0]["id"])])
 
+    def test_insights_unlock_the_editorial_after_solving(self):
+        problem = self.problems[0]
+        problem.editorial = "Use a stack."
+        rival = User(email="rival@example.com", username="rival", password_hash="unused")
+        self.db.add(rival)
+        self.db.commit()
+
+        def judged(user, verdict, ms, language="python"):
+            self.db.add(Submission(user_id=user.id, problem_id=problem.id, language=language, code="x",
+                                   status="COMPLETED", verdict=verdict,
+                                   results=[{"status": verdict, "runtime_ms": ms}, {"status": verdict, "runtime_ms": 1}]))
+            self.db.commit()
+
+        judged(rival, "Accepted", 50)
+        judged(rival, "Accepted", 30)
+        judged(rival, "Accepted", 5, "cpp")
+        judged(self.user, "Wrong Answer", 10)
+        path = f"/problems/{problem.id}/insights"
+        before = self.client.get(path).json()
+        self.assertEqual((before["players"], before["solvers"], before["submissions"]), (2, 1, 4))
+        self.assertEqual(before["acceptance"], 0.75)
+        self.assertEqual(before["languages"], [{"language": "python", "solutions": 2}, {"language": "cpp", "solutions": 1}])
+        self.assertEqual((before["solved"], before["editorial"], before["runtime"]), (False, None, None))
+        judged(self.user, "Accepted", 20)
+        after = self.client.get(path).json()
+        self.assertEqual(after["editorial"], "Use a stack.")
+        # Same language only, each player's fastest: rival 30 ms (not 50, not the C++ 5 ms).
+        self.assertEqual(after["runtime"], {"language": "python", "yours_ms": 20, "players": 2,
+                                            "median_ms": 30, "faster_than": 0.5})
+        problem.published = False
+        self.db.commit()
+        self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_admin_edits_editorials(self):
+        from app.api.deps import get_current_admin_user
+        app.dependency_overrides[get_current_admin_user] = lambda: self.user
+        path = f"/admin/problems/{self.problems[1].id}/editorial"
+        self.assertEqual(self.client.put(path, json={"editorial": "  Sort first.  "}).json()["editorial"], "Sort first.")
+        self.assertEqual(self.client.get(path).json()["editorial"], "Sort first.")
+        self.client.put(path, json={"editorial": ""})
+        self.db.expire_all()
+        self.assertIsNone(self.db.get(Problem, self.problems[1].id).editorial)
+
     def test_coach_failures_are_errors_not_feedback(self):
         path = f"/problems/{self.problems[0].id}/mentor"
         body = {"code": "print(1)", "language": "python"}

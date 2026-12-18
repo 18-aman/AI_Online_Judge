@@ -204,6 +204,30 @@ def set_visibility(problem_id: uuid.UUID, request: VisibilityRequest, db: Sessio
     return {"id": problem_id, "published": request.published}
 
 
+class EditorialRequest(BaseModel):
+    editorial: str = Field("", max_length=20000)
+
+
+@router.get("/problems/{problem_id}/editorial")
+def get_editorial(problem_id: uuid.UUID, db: Session = Depends(get_db)):
+    problem = db.get(Problem, problem_id)
+    if not problem:
+        raise HTTPException(404, "Problem not found")
+    return {"id": problem_id, "editorial": problem.editorial or ""}
+
+
+@router.put("/problems/{problem_id}/editorial")
+def set_editorial(problem_id: uuid.UUID, request: EditorialRequest, db: Session = Depends(get_db)):
+    """Explanations are not grading data, so editing one creates no revision."""
+    problem = db.get(Problem, problem_id)
+    if not problem:
+        raise HTTPException(404, "Problem not found")
+    text = request.editorial.strip() or None
+    problem.editorial = text
+    db.commit()
+    return {"id": problem_id, "editorial": text or ""}
+
+
 @router.delete("/problems/{problem_id}")
 def delete_problem(problem_id: uuid.UUID, db: Session = Depends(get_db)):
     prob = db.query(Problem).filter(Problem.id == problem_id).first()

@@ -35,6 +35,8 @@ class Problem(Base):
     time_limit = Column(Float, default=1.0) # In seconds
     memory_limit = Column(Integer, default=256) # In MB
     signature_schema = Column(JSON, nullable=True)
+    # Markdown explanation of a solution; players see it only after solving the problem.
+    editorial = Column(Text, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     
     # Custom Checker / Special Judge

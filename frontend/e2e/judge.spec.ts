@@ -72,6 +72,11 @@ test("run the examples, then submit right and wrong answers", async ({ page }) =
   await page.getByRole("button", { name: "Submit", exact: true }).click();
   await expect(page.getByText(/4\/4 passed/)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText("Hidden test").first()).toBeVisible();
+  // Solving unlocks the editorial section and the runtime comparison.
+  await page.getByRole("button", { name: "Insights" }).click();
+  await expect(page.getByRole("heading", { name: "Editorial" })).toBeVisible();
+  await expect(page.getByText(/Your fastest python solution takes \d+ ms/)).toBeVisible();
+  await page.getByRole("button", { name: "Console" }).click();
   await setCode(page, WRONG);
   await page.getByRole("button", { name: "Submit", exact: true }).click();
   await expect(page.getByRole("heading", { name: /Wrong Answer/ })).toBeVisible({ timeout: 60_000 });

@@ -7,13 +7,14 @@ from app.services.ai_mentor import (CoachUnavailable, get_code_debug, get_code_e
                                      get_complexity_analysis, get_mentor_hint)
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 from app.services.catalog import Filters, catalog_query, page_rows, search_page, overview
 from app.core.database import get_db
 from app.models.problem import Problem, TestCase
 from app.models.submission import Submission, ProblemRevision
 from app.services.revisions import capture
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.problem import ProblemResponse, ProblemDetailResponse, TestCaseResponse
 from app.api.deps import get_current_user
 from app.models.contest import Contest, ContestProblem
@@ -266,3 +267,52 @@ def source(submission_id: uuid.UUID, db: Session = Depends(get_db), user: User =
     return {"code": row.code, "language": row.language}
 
 
+
+
+def _peak_ms(results):
+    """A submission's runtime: its slowest test case, or None when no case reported one."""
+    times = [r.get("runtime_ms") for r in (results or []) if isinstance(r, dict) and r.get("runtime_ms") is not None]
+    return max(times) if times else None
+
+
+@router.get("/{problem_id}/insights")
+def problem_insights(problem_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Solve statistics for everyone; the editorial and a runtime comparison after solving.
+
+    Counts use judged submissions only. Runtime compares the player's fastest accepted
+    submission with other players' fastest, in the same language: other languages differ.
+    """
+    require_open(db, problem_id, user)
+    problem = db.query(Problem).filter(Problem.id == problem_id, Problem.archived.is_(False)).first()
+    if not problem:
+        raise HTTPException(404, "Problem unavailable.")
+    judged = db.query(Submission).filter(Submission.problem_id == problem_id, Submission.status == "COMPLETED")
+    total = judged.count()
+    accepted = judged.filter(Submission.verdict == "Accepted")
+    players = judged.with_entities(func.count(func.distinct(Submission.user_id))).scalar() or 0
+    solvers = accepted.with_entities(func.count(func.distinct(Submission.user_id))).scalar() or 0
+    languages = [{"language": lang, "solutions": n} for lang, n in accepted.with_entities(
+        Submission.language, func.count()).group_by(Submission.language).order_by(func.count().desc(), Submission.language)]
+    solved = accepted.filter(Submission.user_id == user.id).first() is not None
+    result = {"players": players, "solvers": solvers, "submissions": total,
+              "acceptance": round(accepted.count() / total, 3) if total else None, "languages": languages,
+              "solved": solved, "editorial": None, "runtime": None}
+    if not (solved or user.role == UserRole.ADMIN):
+        return result
+    result["editorial"] = problem.editorial
+    mine = [(_peak_ms(r), lang) for r, lang in accepted.filter(Submission.user_id == user.id).with_entities(
+        Submission.results, Submission.language)]
+    mine = [m for m in mine if m[0] is not None]
+    if mine:
+        best, language = min(mine)
+        fastest = {}
+        for uid, results in accepted.filter(Submission.language == language).with_entities(
+                Submission.user_id, Submission.results).order_by(Submission.created_at.desc()).limit(2000):
+            peak = _peak_ms(results)
+            if peak is not None and (uid not in fastest or peak < fastest[uid]):
+                fastest[uid] = peak
+        others = sorted(fastest.values())
+        result["runtime"] = {"language": language, "yours_ms": best, "players": len(others),
+                             "median_ms": others[len(others) // 2],
+                             "faster_than": round(sum(t > best for t in others) / len(others), 3)}
+    return result
