@@ -1,0 +1,20 @@
+{
+  "title": "Anagram groups",
+  "difficulty": "EASY",
+  "topics": [
+    "Strings",
+    "Hashing"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "anagramGroups",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "words",
+        "type": "list<string>"
+      }
+    ]
+  }
+}

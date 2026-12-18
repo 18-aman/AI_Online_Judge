@@ -1,0 +1,20 @@
+{
+  "title": "Longest increasing subsequence",
+  "difficulty": "HARD",
+  "topics": [
+    "Dynamic programming",
+    "Binary search"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "lisLength",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "nums",
+        "type": "list<integer>"
+      }
+    ]
+  }
+}

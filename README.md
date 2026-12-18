@@ -144,6 +144,12 @@ Results move through Upcoming → Live → Awaiting results → Final. The dispa
 
 To correct a finalized contest after fixing a bad test: on the contest page open *Results administration*, choose **Rejudge all** (non-scoring), wait for the rejudges to finish, then **Apply rejudged verdicts** with a reason. The correction recomputes that contest and replays the ratings of every later rated contest in one transaction. Official submission verdicts never change, and each correction keeps its before/after results in the audit log.
 
+### Problem packages
+
+`problems/` holds 11 problems, from easy to hard, each with public samples, hidden edge cases, large tests that reject slow algorithms, and a reference solution. A package is one folder: `problem.json` (title, difficulty, topics, limits, optional function signature), `statement.md`, `tests/*.in` with matching `.out` files (names starting with `sample` are public), an optional `checker.py` with `check(input_text, output_text) -> bool`, and an optional `solution.py`.
+
+From `backend/`, run `python import_problems.py ../problems --verify`. It validates every package first: limits, the signature, each input against the signature, and each answer against the return type. `--verify` also requires each reference solution to be Accepted by the real judge, so Docker must be running. If any package fails, nothing is imported. Titles that already exist are skipped, so a repeated import is safe. Use `--draft` to import problems hidden from players, for example for a rated contest, and `--dry-run` to validate only. The command needs the database settings: run it while `python deploy/local.py dev` is running, with `backend/.env` set as described in `backend/.env.example`.
+
 ### Recommendations and their evaluation
 
 The default ranker (`topic-baseline-v1`, in `backend/app/services/recommender.py`) estimates the chance a player solves each unsolved problem. It combines the share of players who solve that problem with the player's own record on its topics, counted per problem so that retries do not dominate. It then picks the three problems closest to a 65% chance. A topic counts as weak only if the player has an unfinished problem in it and solves fewer than half the problems they try in it. Estimates are used for ranking only. They are not shown as percentages because they are not calibrated.

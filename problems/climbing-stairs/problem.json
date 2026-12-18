@@ -1,0 +1,19 @@
+{
+  "title": "Climbing stairs",
+  "difficulty": "EASY",
+  "topics": [
+    "Dynamic programming"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "stairWays",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "n",
+        "type": "integer"
+      }
+    ]
+  }
+}

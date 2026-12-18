@@ -1,0 +1,24 @@
+{
+  "title": "Kth smallest",
+  "difficulty": "MEDIUM",
+  "topics": [
+    "Sorting",
+    "Heaps"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "kthSmallest",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "nums",
+        "type": "list<integer>"
+      },
+      {
+        "name": "k",
+        "type": "integer"
+      }
+    ]
+  }
+}

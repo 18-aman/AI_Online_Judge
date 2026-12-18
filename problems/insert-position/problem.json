@@ -1,0 +1,24 @@
+{
+  "title": "Insert position",
+  "difficulty": "EASY",
+  "topics": [
+    "Arrays",
+    "Binary search"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "insertPosition",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "nums",
+        "type": "list<integer>"
+      },
+      {
+        "name": "target",
+        "type": "integer"
+      }
+    ]
+  }
+}

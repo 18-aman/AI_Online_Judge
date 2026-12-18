@@ -1,0 +1,20 @@
+{
+  "title": "Balanced brackets",
+  "difficulty": "EASY",
+  "topics": [
+    "Strings",
+    "Stacks"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "isBalanced",
+    "return_type": "boolean",
+    "parameters": [
+      {
+        "name": "s",
+        "type": "string"
+      }
+    ]
+  }
+}

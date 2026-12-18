@@ -1,0 +1,21 @@
+{
+  "title": "Shortest path in a grid",
+  "difficulty": "HARD",
+  "topics": [
+    "Graphs",
+    "Breadth-first search",
+    "Grids"
+  ],
+  "time_limit": 2,
+  "memory_limit": 256,
+  "signature": {
+    "function_name": "shortestPath",
+    "return_type": "integer",
+    "parameters": [
+      {
+        "name": "grid",
+        "type": "list<string>"
+      }
+    ]
+  }
+}
