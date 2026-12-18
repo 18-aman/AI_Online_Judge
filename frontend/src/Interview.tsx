@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import ReactMarkdown from "react-markdown";
 
-type Report = {text:string; mode:string; verdict:string; passed:number; total:number};
+type Report = {text:string; mode:string; kind:"prompt"|"question"|"estimate"; verdict:string; passed:number; total:number};
 type Props = {submission?:string; start:()=>void};
 
 export default function Interview({submission,start}:Props) {
@@ -46,10 +46,12 @@ export default function Interview({submission,start}:Props) {
       {!question?<><label>1. Explain your approach and expected complexity
         <textarea maxLength={4000} value={plan} onChange={e=>setPlan(e.target.value)}/></label>
         <p>2. Submit your code above. Return to Interview when judging finishes.</p></>:
-        <><p>{question.mode} · {question.verdict} · {question.passed}/{question.total} passed</p>
+        <><p><strong>Measured by the judge:</strong> {question.verdict} · {question.passed}/{question.total} tests passed</p>
+          <p className="text-sm">{question.mode}</p>
           <h3>3. Follow-up</h3><p>{question.text}</p>
           <textarea aria-label="Your answer" disabled={!!report||busy} value={answer} maxLength={4000} onChange={e=>setAnswer(e.target.value)}/></>}
-      {report?<><h3>{report.mode} · Feedback</h3><ReactMarkdown>{report.text}</ReactMarkdown></>:
+      {report?<><h3>{report.kind==="estimate"?"Estimated reasoning feedback":"Practice prompt"}</h3>
+        <p className="text-sm">{report.mode}</p><ReactMarkdown>{report.text}</ReactMarkdown></>:
         <><label className="block mb-2"><input type="checkbox" checked={ai} onChange={e=>setAI(e.target.checked)}/> Use Groq for this round if configured. Sends your submission, verdict and responses.</label>
         <button className="primary" onClick={send} disabled={busy||plan.trim().length<10||(!entry&&!submission)||!!question&&answer.trim().length<10}>
           {busy?"Working...":question?"Get feedback":submission?"Ask follow-up":"Awaiting submission"}</button></>}

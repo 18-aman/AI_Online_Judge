@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     
     # AI Mentor
     GROQ_API_KEY: str = ""
+    # "baseline" (default) or "xgboost". Switch only after evaluate_recommender.py favours it.
+    RECOMMENDER: str = "baseline"
     
     class Config:
         env_file = ".env"

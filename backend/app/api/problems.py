@@ -3,7 +3,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List
 from app.languages import Language
-from app.services.ai_mentor import get_code_debug, get_code_explanation
+from app.services.ai_mentor import (CoachUnavailable, get_code_debug, get_code_explanation, get_code_review,
+                                     get_complexity_analysis, get_mentor_hint)
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, selectinload
@@ -146,41 +147,54 @@ def visible_results(results, public_ids):
 
 
 
-@router.post("/{problem_id}/review")
-def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
-        user: User = Depends(get_current_user)):
+def _coach(problem_id, request, db, user, ask, key, verdict=False):
     require_open(db, problem_id, user)
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
-        
-    from app.services.ai_mentor import get_code_review
-    review = get_code_review(problem.title, request.code, request.language)
-    return {"review": review}
+    extra = {}
+    if verdict:
+        latest = db.query(Submission.verdict).filter(
+            Submission.user_id == user.id, Submission.problem_id == problem_id,
+            Submission.status == "COMPLETED", Submission.contest_id.is_(None)).order_by(
+            Submission.created_at.desc()).first()
+        extra["verdict"] = latest[0] if latest else None
+    try:
+        return {key: ask(problem, request.code, request.language, **extra)}
+    except CoachUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/{problem_id}/review")
+def review_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    return _coach(problem_id, request, db, user, get_code_review, "review", verdict=True)
+
 
 @router.post("/{problem_id}/complexity")
 def analyze_complexity(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
         user: User = Depends(get_current_user)):
-    require_open(db, problem_id, user)
-    problem = db.query(Problem).filter(Problem.id == problem_id).first()
-    if not problem:
-        raise HTTPException(status_code=404, detail="Problem not found")
-        
-    from app.services.ai_mentor import get_complexity_analysis
-    analysis = get_complexity_analysis(request.code, request.language)
-    return {"analysis": analysis}
+    return _coach(problem_id, request, db, user, get_complexity_analysis, "analysis")
+
 
 @router.post("/{problem_id}/mentor")
 def ask_mentor(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
         user: User = Depends(get_current_user)):
-    require_open(db, problem_id, user)
-    problem = db.query(Problem).filter(Problem.id == problem_id).first()
-    if not problem:
-        raise HTTPException(status_code=404, detail="Problem not found")
-        
-    from app.services.ai_mentor import get_mentor_hint
-    hint = get_mentor_hint(problem.title, problem.description, request.code, request.language, request.hint_level)
-    return {"hint": hint}
+    ask = lambda problem, code, language, **extra: get_mentor_hint(problem, code, language, request.hint_level, **extra)
+    return _coach(problem_id, request, db, user, ask, "hint", verdict=True)
+
+
+@router.post("/{problem_id}/explain")
+def explain_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    return _coach(problem_id, request, db, user, get_code_explanation, "message")
+
+
+@router.post("/{problem_id}/debug")
+def debug_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
+        user: User = Depends(get_current_user)):
+    return _coach(problem_id, request, db, user, get_code_debug, "message", verdict=True)
+
 
 class RunRequest(SubmitCodeRequest):
     custom_input: str | None = Field(None, max_length=50000)
@@ -253,16 +267,3 @@ def source(submission_id: uuid.UUID, db: Session = Depends(get_db), user: User =
     return {"code": row.code, "language": row.language}
 
 
-@router.post("/{problem_id}/explain")
-def explain_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
-        user: User = Depends(get_current_user)):
-    require_open(db, problem_id, user)
-    explanation = get_code_explanation(request.code, request.language)
-    return {"message": explanation}
-
-@router.post("/{problem_id}/debug")
-def debug_code(problem_id: uuid.UUID, request: SubmitCodeRequest, db: Session = Depends(get_db),
-        user: User = Depends(get_current_user)):
-    require_open(db, problem_id, user)
-    debug_info = get_code_debug(request.code, request.language)
-    return {"message": debug_info}

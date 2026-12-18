@@ -48,6 +48,7 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
   const [pastResult,setPastResult] = useState<Result>();
   const [old,setOld] = useState<{language:string;code:string}>();
   const [hint,setHint] = useState("");
+  const [coachError,setCoachError] = useState("");
   const [level,setLevel] = useState(1);
   const [comments,setComments] = useState<Comment[]>([]);
   const [message,setMessage] = useState("");
@@ -128,12 +129,12 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
   });
 
   async function coach(action:string){
-    setBusy("Thinking");
+    setBusy("Thinking");setCoachError("");
     try{
       const data=await api(path+"/"+action,{language:lang,code,hint_level:level});
       setHint(data.hint||data.review||data.message||data.analysis);
       if(action==="mentor")setLevel(Math.min(3,level+1));
-    }catch(e){setHint((e as Error).message);}
+    }catch(e){setCoachError((e as Error).message);}
     finally{setBusy("");}
   }
   async function view(id:string){
@@ -204,6 +205,7 @@ function Workspace({path,source,contest}:{path:string;source:string;contest:stri
         {panel==="Coach"&&<>
           <div className="flex gap-2 flex-wrap mb-3">{Object.entries({mentor:"Hint "+level+"/3",review:"Review",debug:"Debug",explain:"Explain",complexity:"Big-O"}).map(([action,label])=>
           <button disabled={!!busy} key={action} onClick={()=>coach(action)}>{label}</button>)}</div>
+          {coachError&&<p role="alert" className="text-amber-300">Coach unavailable: {coachError}</p>}
           <ReactMarkdown>{hint||"Ask for a guiding question, a technique, then a concrete next step. Your code is sent to the configured AI provider."}</ReactMarkdown>
         </>}
         {!contest&&<div hidden={panel!=="Interview"}><Interview submission={submission} start={()=>setSubmission(undefined)}/></div>}

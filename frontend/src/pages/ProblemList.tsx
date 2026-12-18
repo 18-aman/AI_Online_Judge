@@ -13,7 +13,7 @@ type Problem = {
 type Practice = {streak:number; daily?:Problem & {done:boolean}};
 type Overview = {topics:string[]; counts:Record<string,{solved:number;total:number}>};
 const pageSize=20;
-type Pick = {id:string; title:string; difficulty:string; focus?:string; match_score?:number; win_probability?:number};
+type Pick = {id:string; title:string; difficulty:string; reason:string};
 const levels=["EASY","MEDIUM","HARD"];
 function Difficulty({level}:{level:string}){
   return <span className={"level "+level}>{level.toLowerCase()}</span>;
@@ -158,10 +158,10 @@ export default function ProblemList(){
     </nav>}
     {picks.length>0&&<section className="picks">
       <h2><Sparkles/> Recommended for you</h2>
-      <div>{picks.map(p=><Link key={p.id} to={"/problems/"+p.id}>
+      <div>{picks.map(p=><Link key={p.id} to={"/problems/"+p.id}
+          onClick={()=>{api("/recommendations/"+p.id+"/opened",{}).catch(()=>{});}}>
         <div><Difficulty level={p.difficulty}/><ArrowUpRight/></div><h3>{p.title}</h3>
-        {p.focus&&<p>Practice {p.focus}</p>}
-        {p.match_score!=null&&<p>{p.match_score.toFixed(1)}% match {p.win_probability!=null&&" · "+p.win_probability.toFixed(1)+"% estimated success"}</p>}
+        <p>{p.reason}</p>
       </Link>)}</div>
     </section>}
   </div>;

@@ -44,6 +44,22 @@ test("a player signs in and sees the catalog", async ({ page }) => {
   await expect(page.getByText("Largest rise").first()).toBeVisible();
 });
 
+test("recommendations give reasons and the coach reports an outage", async ({ page }) => {
+  await signIn(page);
+  const picks = page.locator(".picks");
+  await expect(picks.getByRole("heading", { name: /Recommended for you/ })).toBeVisible();
+  await expect(picks.locator("p").first()).toHaveText(/\.$/);
+  await expect(picks).not.toContainText("%");
+  await picks.getByRole("link").first().click();
+  await expect(page).toHaveURL(/\/problems\//);
+  // The browser stack has no AI key: the coach must say so, not pretend it is a hint.
+  await page.getByRole("button", { name: "Coach" }).click();
+  await page.getByRole("button", { name: "Hint 1/3" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Coach unavailable" }))
+    .toContainText("The AI coach is not configured on this server.");
+  await expect(page.getByRole("button", { name: "Hint 1/3" })).toBeVisible();
+});
+
 test("run the examples, then submit right and wrong answers", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: "Pair sum", exact: true }).click();

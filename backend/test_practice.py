@@ -651,19 +651,23 @@ class PracticeTests(unittest.TestCase):
         with patch.object(settings, "GROQ_API_KEY", "mock"):
             response = self.client.post("/interview",json=request).json()
             self.assertEqual(response["passed"],1)
-            self.assertEqual(response["mode"],"Guided practice")
+            self.assertEqual(response["kind"],"prompt")
+            self.assertIn("not graded",response["mode"])
             provider.assert_not_called()
             request.update(question=response["text"],answer="Only one value is needed.",use_ai=True)
             from types import SimpleNamespace
             create = provider.return_value.chat.completions.create
-            create.return_value.choices = [SimpleNamespace(message=SimpleNamespace(content="Good explanation"))]
+            create.return_value.choices = [SimpleNamespace(message=SimpleNamespace(content="Good explanation"), finish_reason="stop")]
             feedback = self.client.post("/interview",json=request).json()
             self.assertEqual(feedback["text"],"Good explanation")
+            self.assertEqual(feedback["kind"],"estimate")
+            self.assertIn("not test evidence",feedback["mode"])
             self.assertNotIn("private-test-data",str(create.call_args))
             create.side_effect = RuntimeError("private failure")
             fallback = self.client.post("/interview",json=request).json()
             self.assertNotIn("private failure",str(fallback))
-            self.assertIn("Guided practice",fallback["mode"])
+            self.assertEqual(fallback["kind"],"prompt")
+            self.assertIn("did not respond",fallback["mode"])
         self.user = User(id=uuid4(),role=UserRole.USER)
         self.assertEqual(self.client.post("/interview",json=request).status_code,404)
 

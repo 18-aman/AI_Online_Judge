@@ -29,7 +29,7 @@ The launcher creates private credentials in `deploy/.env.local`. Keep this file 
 
 ### Interview practice
 
-Open a practice problem, select Interview and choose 15, 30, 45 or 60 minutes. Write your plan, submit a solution and return to the panel for a follow-up question and feedback. A round is in memory for the current page. The timer allows overtime. Guided questions work offline. To enable AI, set `GROQ_API_KEY` in `backend/.env` and restart the launcher. A nonempty key in `deploy/.env.local` takes priority, followed by the process environment. Checking the interview AI option sends the problem title, verdict, code excerpt and responses to Groq. The separate Coach tools also use Groq. Hidden tests are excluded.
+Open a practice problem, select Interview and choose 15, 30, 45 or 60 minutes. Write your plan, submit a solution and return to the panel for a follow-up question and feedback. A round is in memory for the current page. The timer allows overtime. The panel separates what the judge measured (verdict and tests passed) from feedback on your reasoning. Offline, the follow-up and feedback are fixed practice prompts chosen from the verdict: your written answer is not graded. With AI enabled, reasoning feedback is labelled as an estimate, never as test evidence. To enable AI, set `GROQ_API_KEY` in `backend/.env` and restart the launcher. A nonempty key in `deploy/.env.local` takes priority, followed by the process environment. Checking the interview AI option sends the problem title, verdict, code excerpt and responses to Groq. The separate Coach tools also use Groq and send the problem statement, limits, your code and, for hints, reviews and debugging, your latest practice verdict. Hidden tests are excluded. When the coach is not configured, the provider fails, or it returns an empty answer, the editor shows "Coach unavailable" instead of a hint; answers cut short by the length limit say so.
 
 ### Deployment checks
 
@@ -54,7 +54,7 @@ An advanced, distributed code execution platform and competitive programming jud
 * **Distributed Execution Engine**: Securely runs untrusted user code (C17, C++17, Java 17, Python, JavaScript, Go, Rust, TypeScript, Kotlin, C#, PHP, Ruby, Swift) in isolated, ephemeral Docker containers to enforce strict Time Limit (TLE) and Memory Limit constraints.
 * **Asynchronous Task Queue**: Utilizes **Celery** and **Redis** as a message broker to handle high-volume concurrent code submissions without blocking the main API.
 * **AI Code Mentor (Groq LLM)**: Analyzes user submissions to provide real-time architectural feedback, Big-O complexity analysis, and automated code reviews.
-* **ML 'Learning Sweet-Spot' Recommender**: An **XGBoost** predictive pipeline that analyzes user success rates to recommend problems with an optimal 65% win-probability to maximize learning growth.
+* **Practice recommendations**: Three unsolved problems the player will probably, but not certainly, solve, each with a plain reason such as "Practice arrays after an unfinished problem." See *Recommendations and their evaluation*.
 * **Dynamic Admin Pipeline**: Complete administrative dashboard for creating problems, writing strict metadata schemas, and dynamically generating massive test-case outputs against optimal reference solutions.
 
 ## Technology stack
@@ -62,7 +62,7 @@ An advanced, distributed code execution platform and competitive programming jud
 * **Frontend**: React, TypeScript, Vite, Tailwind CSS, Monaco Editor
 * **Backend**: Python, FastAPI, SQLAlchemy, PostgreSQL
 * **Execution & Async**: Docker, Celery, Redis
-* **AI / ML**: XGBoost, Pandas, Groq API (LLM)
+* **AI / ML**: Groq API (LLM), scikit-learn and XGBoost for recommender evaluation
 
 ## Development setup
 
@@ -160,6 +160,12 @@ Apply migrations with `python -m alembic upgrade head` in the backend directory 
 Results move through Upcoming → Live → Awaiting results → Final. The dispatcher finalizes a contest once it has ended and every contest submission has a verdict, writing a results snapshot and, for rated contests, one rating change per player (algorithm `elo-pairwise-v1`). Finalization happens once; rated contests finalize in chronological order. `/ratings` reads that ledger. Submissions that failed for infrastructure reasons block finalization: retry them (`POST /admin/submissions/{id}/retry`) or finalize with force from the contest page, which is recorded in the audit log.
 
 To correct a finalized contest after fixing a bad test: on the contest page open *Results administration*, choose **Rejudge all** (non-scoring), wait for the rejudges to finish, then **Apply rejudged verdicts** with a reason. The correction recomputes that contest and replays the ratings of every later rated contest in one transaction. Official submission verdicts never change, and each correction keeps its before/after results in the audit log.
+
+### Recommendations and their evaluation
+
+The default ranker (`topic-baseline-v1`, in `backend/app/services/recommender.py`) estimates the chance a player solves each unsolved problem. It combines the share of players who solve that problem with the player's own record on its topics, counted per problem so that retries do not dominate. It then picks the three problems closest to a 65% chance. A topic counts as weak only if the player has an unfinished problem in it and solves fewer than half the problems they try in it. Estimates are used for ranking only. They are not shown as percentages because they are not calibrated.
+
+Each recommendation shown is logged once per player, problem and day in `recommendation_events`, and opening it records the open. To evaluate, run `python evaluate_recommender.py [--json FILE]` from `backend/` with the database settings in the environment. It only reads. Each player's first attempt at a problem becomes one example, labelled by whether it was solved within three attempts and seven days. Features use only submissions made before that attempt. The newest 30% are held out. The script compares a base rate, the baseline and a freshly trained XGBoost by Brier score and AUC, for everyone and for new players (fewer than five problems tried). It also reports opens, attempts and solves per algorithm. XGBoost (`RECOMMENDER=xgboost`, using `recommendation_model.json`) is recommended only with at least 200 held-out examples and a lower Brier score for both groups. Until then, keep the baseline.
 
 ### Similarity review (admins)
 

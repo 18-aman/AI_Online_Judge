@@ -1,122 +1,106 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
-from sqlalchemy import func, case
-from sqlalchemy.orm import selectinload
-from app.core.database import get_db
-from app.models.user import User
-from app.models.problem import Problem
-from app.models.submission import Submission
-from app.api.deps import get_current_user
-from app.services.catalog import listed
-import xgboost as xgb
-import pandas as pd
+"""Practice recommendations. Ranking lives in app.services.recommender.
+
+Every response logs what was shown (at most once per player, problem and algorithm per
+day) so evaluate_recommender.py can measure opens, attempts and solves per impression.
+"""
+import logging
 import os
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, selectinload
+
+from app.api.deps import get_current_user
+from app.core.config import settings
+from app.core.database import get_db
+from app.models.problem import Problem
+from app.models.recommendation import RecommendationEvent
+from app.models.submission import Submission
+from app.models.user import User
+from app.services import recommender
+from app.services.catalog import listed
 
 router = APIRouter()
+MODEL_PATH = os.path.join(os.path.dirname(__file__), "../../recommendation_model.json")
+SHOWN = 3
 
-# Load model globally
-model = xgb.XGBClassifier()
-model_path = os.path.join(os.path.dirname(__file__), '../../recommendation_model.json')
-if os.path.exists(model_path):
-    model.load_model(model_path)
+
+def _model():
+    if settings.RECOMMENDER != "xgboost" or not os.path.exists(MODEL_PATH):
+        return None
+    import xgboost as xgb
+    model = xgb.XGBClassifier()
+    model.load_model(MODEL_PATH)
+    return model
+
+
+def problem_stats(db):
+    """Per problem: (players who tried, players who solved, submissions, accepted)."""
+    accepted = case((Submission.verdict == "Accepted", Submission.user_id))
+    return {pid: rest for pid, *rest in db.query(
+        Submission.problem_id, func.count(func.distinct(Submission.user_id)), func.count(func.distinct(accepted)),
+        func.count(), func.sum(case((Submission.verdict == "Accepted", 1), else_=0))).filter(
+        Submission.status == "COMPLETED").group_by(Submission.problem_id)}
+
 
 @router.get("/")
 def get_recommendations(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    # 1. Compute user features
-    total_submissions = db.query(Submission).filter(Submission.user_id == current_user.id, Submission.status == "COMPLETED").count()
-    if total_submissions == 0:
-        user_success_rate = 0.5
-    else:
-        accepted_submissions = db.query(Submission).filter(Submission.user_id == current_user.id, Submission.verdict == 'Accepted').count()
-        user_success_rate = accepted_submissions / total_submissions
-    
-    # Simple heuristic for skill tier based on success rate
-    if user_success_rate < 0.3:
-        user_skill_tier = 1
-    elif user_success_rate < 0.7:
-        user_skill_tier = 2
-    else:
-        user_skill_tier = 3
-        
-    # 2. Find unsolved problems
-    solved_problem_ids = [
-        sub.problem_id for sub in db.query(Submission.problem_id)
-        .filter(Submission.user_id == current_user.id, Submission.verdict == 'Accepted').all()
-    ]
-    
-    unsolved_problems = db.query(Problem).options(selectinload(Problem.topics)).filter(~Problem.id.in_(solved_problem_ids), *listed()).order_by(Problem.id).all()
-    
-    if not unsolved_problems:
+    problems = db.query(Problem).options(selectinload(Problem.topics)).filter(*listed()).order_by(Problem.id).all()
+    level = {p.id: p.difficulty.value for p in problems}
+    topics_of = {p.id: {t.name for t in p.topics} for p in problems}
+    history = recommender.History()
+    for pid, verdict in db.query(Submission.problem_id, Submission.verdict).filter(
+            Submission.user_id == current_user.id, Submission.status == "COMPLETED").order_by(Submission.created_at):
+        if pid in level:
+            history.add(pid, verdict, level[pid])
+    open_problems = [p for p in problems if p.id not in history.solved]
+    if not open_problems:
         return []
-        
-    if not os.path.exists(model_path):
-        # Fallback if model doesn't exist
-        return [{"id": p.id, "title": p.title, "difficulty": p.difficulty.value} for p in unsolved_problems[:3]]
-    
-    # 3. Score unsolved problems
-    rates = db.query(Submission.problem_id, func.count(), func.sum(case(
-        (Submission.verdict == "Accepted", 1), else_=0))).filter(
-        Submission.status == "COMPLETED").group_by(Submission.problem_id)
-    stats = {pid: (total, passed) for pid, total, passed in rates}
-    from app.models.problem import ProblemTopic
-    weak = db.query(ProblemTopic.topic_id).join(Submission, Submission.problem_id == ProblemTopic.problem_id).filter(
-        Submission.user_id == current_user.id, Submission.status == "COMPLETED",
-        ~Submission.problem_id.in_(solved_problem_ids)).distinct()
-    practice_topics = {topic for topic, in weak}
-    features_list = []
-    for p in unsolved_problems:
-        diff_val = 1 if p.difficulty.value == 'EASY' else (2 if p.difficulty.value == 'MEDIUM' else 3)
-        total, passed = stats.get(p.id, (0, 0))
-        prior = {1: 0.6, 2: 0.4, 3: 0.2}[diff_val]
-        prob_pass_rate = (passed + 10 * prior) / (total + 10)
-        
-        features_list.append({
-            'user_success_rate': user_success_rate,
-            'user_skill_tier': user_skill_tier,
-            'problem_difficulty': diff_val,
-            'problem_pass_rate': prob_pass_rate
-        })
-        
-    df = pd.DataFrame(features_list)
-    
-    # Predict probability of solving
-    probabilities = model.predict_proba(df)[:, 1]
-    
-    # Combine with problems and rank by probability descending
-    # V2 Recommendation Logic: The "Learning Sweet Spot"
-    # Instead of recommending the easiest problems (highest probability), 
-    # we target problems with a ~60-70% success probability (challenging but solvable).
-    # We also apply a bonus if the problem is EXACTLY 1 difficulty tier above their current tier.
-    
-    scored_problems = []
-    for p, prob in zip(unsolved_problems, probabilities):
-        diff_val = 1 if p.difficulty.value == "EASY" else (2 if p.difficulty.value == "MEDIUM" else 3)
-        
-        # 1. Target the 65% probability sweet spot for optimal learning
-        probability_penalty = abs(0.65 - prob) 
-        
-        # 2. Topic / Growth Bonus (Pushing them to the next difficulty)
-        growth_bonus = 0
-        if diff_val == min(user_skill_tier + 1, 3):
-            growth_bonus = 0.15  # Heavy bonus for "just a little bit more difficult"
-            
-        # Final ranking score (Higher is better)
-        # We start with 1.0, subtract the distance from the perfect 65% probability, and add growth bonuses
-        final_score = 1.0 - probability_penalty + growth_bonus
-        focus = next((t.name for t in p.topics if t.id in practice_topics), None)
-        scored_problems.append((p, final_score + (0.08 if focus else 0), prob, focus))
-        
-    ranked_problems = sorted(scored_problems, key=lambda x: x[1], reverse=True)
-    
-    # Return top 3
-    results = []
-    for p, final_score, raw_prob, focus in ranked_problems[:3]:
-        results.append({
-            "id": p.id,
-            "title": p.title,
-            "difficulty": p.difficulty.value,
-            "focus": focus, "match_score": min(100, float(round(final_score * 100, 1))), "win_probability": float(round(raw_prob * 100, 1))
-        })
-        
-    return results
+    stats = problem_stats(db)
+    candidates = [(p.id, level[p.id], topics_of[p.id], *stats.get(p.id, (0, 0, 0, 0))[:2]) for p in open_problems]
+    model = _model()
+    name = "xgboost" if model is not None else "baseline"
+    probabilities = None
+    if model is not None:
+        import pandas as pd
+        rows = [recommender.legacy_features(level[p.id], history, *stats.get(p.id, (0, 0, 0, 0))[2:])
+                for p in open_problems]
+        probabilities = [float(x) for x in model.predict_proba(pd.DataFrame(rows))[:, 1]]
+    picks = recommender.rank(candidates, history, topics_of, probabilities)[:SHOWN]
+    algorithm = recommender.ALGORITHMS[name]
+    log_impressions(db, current_user.id, [pid for pid, *_ in picks], algorithm)
+    titles = {p.id: p.title for p in open_problems}
+    return [{"id": pid, "title": titles[pid], "difficulty": difficulty, "reason": why, "algorithm": algorithm}
+            for pid, difficulty, why in picks]
 
+
+def log_impressions(db, user_id, problem_ids, algorithm):
+    since = datetime.utcnow() - timedelta(days=1)
+    recent = {pid for pid, in db.query(RecommendationEvent.problem_id).filter(
+        RecommendationEvent.user_id == user_id, RecommendationEvent.algorithm == algorithm,
+        RecommendationEvent.shown_at >= since)}
+    for position, pid in enumerate(problem_ids, 1):
+        if pid not in recent:
+            db.add(RecommendationEvent(user_id=user_id, problem_id=pid, algorithm=algorithm, rank=position))
+    try:
+        db.commit()
+    except Exception:
+        # Logging must never cost the player their recommendations.
+        db.rollback()
+        logging.getLogger(__name__).warning("Could not record recommendation impressions", exc_info=True)
+
+
+@router.post("/{problem_id}/opened")
+def opened(problem_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Mark the latest unopened impression of this problem from the past week as opened."""
+    event = db.query(RecommendationEvent).filter(
+        RecommendationEvent.user_id == current_user.id, RecommendationEvent.problem_id == problem_id,
+        RecommendationEvent.opened_at.is_(None),
+        RecommendationEvent.shown_at >= datetime.utcnow() - timedelta(days=7)).order_by(
+        RecommendationEvent.shown_at.desc()).first()
+    if event:
+        event.opened_at = datetime.utcnow()
+        db.commit()
+    return {}
