@@ -202,13 +202,13 @@ export default function Admin() {
     <div className="admin-panel flex flex-col h-[calc(100vh-64px)] overflow-hidden bg-[#1e1e1e] text-gray-200">
       <div className="bg-gray-800 border-b border-gray-700 flex px-6 py-3 space-x-4 whitespace-nowrap overflow-x-auto shrink-0">
         <button 
-          onClick={() => setActiveTab('create')}
+          onClick={() => setActiveTab('create')} aria-pressed={activeTab === 'create'}
           className={`px-4 py-2 rounded font-bold transition-colors ${activeTab === 'create' ? 'bg-purple-600 text-white' : 'text-gray-400 hover:text-white'}`}
         >
           Create New Problem
         </button>
         <button 
-          onClick={() => setActiveTab('testcases')}
+          onClick={() => setActiveTab('testcases')} aria-pressed={activeTab === 'testcases'}
           className={`px-4 py-2 rounded font-bold transition-colors ${activeTab === 'testcases' ? 'bg-purple-600 text-white' : 'text-gray-400 hover:text-white'}`}
         >
           Test Case & Checker Engine
@@ -233,46 +233,46 @@ export default function Admin() {
             <h2 className="text-2xl font-bold mb-6 text-purple-400">Create New Problem</h2>
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-semibold mb-1">Title</label>
-                <input value={newTitle} onChange={e => setNewTitle(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" placeholder="e.g. Reverse Linked List" />
+                <label htmlFor="new-title" className="block text-sm font-semibold mb-1">Title</label>
+                <input id="new-title" value={newTitle} onChange={e => setNewTitle(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" placeholder="e.g. Reverse Linked List" />
               </div>
               <div className="flex space-x-4">
                 <div className="w-1/3">
-                  <label className="block text-sm font-semibold mb-1">Difficulty</label>
-                  <select value={newDifficulty} onChange={e => setNewDifficulty(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500">
+                  <label htmlFor="new-difficulty" className="block text-sm font-semibold mb-1">Difficulty</label>
+                  <select id="new-difficulty" value={newDifficulty} onChange={e => setNewDifficulty(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500">
                     <option value="EASY">EASY</option>
                     <option value="MEDIUM">MEDIUM</option>
                     <option value="HARD">HARD</option>
                   </select>
                 </div>
                 <div className="w-1/3">
-                  <label className="block text-sm font-semibold mb-1">Time Limit (s)</label>
-                  <input type="number" step="0.1" value={newTimeLimit} onChange={e => setNewTimeLimit(parseFloat(e.target.value))} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" />
+                  <label htmlFor="new-time" className="block text-sm font-semibold mb-1">Time Limit (s)</label>
+                  <input id="new-time" type="number" step="0.1" value={newTimeLimit} onChange={e => setNewTimeLimit(parseFloat(e.target.value))} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" />
                 </div>
                 <div className="w-1/3">
-                  <label className="block text-sm font-semibold mb-1">Memory Limit (MB)</label>
-                  <input type="number" value={newMemoryLimit} onChange={e => setNewMemoryLimit(parseInt(e.target.value))} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" />
+                  <label htmlFor="new-memory" className="block text-sm font-semibold mb-1">Memory Limit (MB)</label>
+                  <input id="new-memory" type="number" value={newMemoryLimit} onChange={e => setNewMemoryLimit(parseInt(e.target.value))} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" />
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-semibold mb-1">Topics (comma separated)</label>
-                <input value={newTopics} onChange={e => setNewTopics(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" placeholder="e.g. Array, Two Pointers, Math" />
+                <label htmlFor="new-topics" className="block text-sm font-semibold mb-1">Topics (comma separated)</label>
+                <input id="new-topics" value={newTopics} onChange={e => setNewTopics(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500" placeholder="e.g. Array, Two Pointers, Math" />
               </div>
               <div>
                 <label className="block text-sm font-semibold mb-1">Metadata Schema (Function Signature)</label>
                 <div className="bg-gray-800 border border-gray-700 rounded p-4 space-y-4">
                   <div className="flex space-x-4">
                     <div className="w-1/2">
-                      <label className="block text-xs font-semibold mb-1 text-gray-400">Function Name</label>
-                      <input 
+                      <label htmlFor="new-function" className="block text-xs font-semibold mb-1 text-gray-400">Function Name</label>
+                      <input id="new-function"
                         value={signatureSchema.function_name} 
                         onChange={e => setSignatureSchema({...signatureSchema, function_name: e.target.value})}
                         className="w-full bg-gray-900 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500 text-sm" 
                       />
                     </div>
                     <div className="w-1/2">
-                      <label className="block text-xs font-semibold mb-1 text-gray-400">Return Type</label>
-                      <select 
+                      <label htmlFor="new-return" className="block text-xs font-semibold mb-1 text-gray-400">Return Type</label>
+                      <select id="new-return"
                         value={signatureSchema.return_type} 
                         onChange={e => setSignatureSchema({...signatureSchema, return_type: e.target.value})}
                         className="w-full bg-gray-900 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500 text-sm"
@@ -298,9 +298,10 @@ export default function Admin() {
                             setSignatureSchema({...signatureSchema, parameters: newParams});
                           }}
                           placeholder="Name (e.g. nums)"
+                          aria-label={`Parameter ${idx + 1} name`}
                           className="w-5/12 bg-gray-900 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500 text-sm"
                         />
-                        <select 
+                        <select aria-label={`Parameter ${idx + 1} type`}
                           value={param.type}
                           onChange={e => {
                             const newParams = [...signatureSchema.parameters];
@@ -341,8 +342,8 @@ export default function Admin() {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-semibold mb-1">Description (Markdown Supported)</label>
-                <textarea value={newDescription} onChange={e => setNewDescription(e.target.value)} className="w-full h-64 bg-gray-800 border border-gray-700 rounded p-3 font-mono text-sm focus:outline-none focus:border-purple-500" placeholder="Write problem description here..."></textarea>
+                <label htmlFor="new-description" className="block text-sm font-semibold mb-1">Description (Markdown Supported)</label>
+                <textarea id="new-description" value={newDescription} onChange={e => setNewDescription(e.target.value)} className="w-full h-64 bg-gray-800 border border-gray-700 rounded p-3 font-mono text-sm focus:outline-none focus:border-purple-500" placeholder="Write problem description here..."></textarea>
               </div>
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={newDraft} onChange={e => setNewDraft(e.target.checked)} />
@@ -366,8 +367,8 @@ export default function Admin() {
               </p>
 
               <div className="mb-4">
-                <label className="block text-sm font-semibold mb-2">Target Problem</label>
-                <select 
+                <label htmlFor="target-problem" className="block text-sm font-semibold mb-2">Target Problem</label>
+                <select id="target-problem"
                   className="w-full bg-gray-800 border border-gray-700 rounded p-2 focus:outline-none focus:border-purple-500"
                   value={selectedProblem}
                   onChange={e => handleProblemChange(e.target.value)}
@@ -382,8 +383,8 @@ export default function Admin() {
               </div>
 
               <div className="mb-4">
-                <label className="block text-sm font-semibold mb-2">{jsonInput?"One JSON argument array per line":"Separate cases by a blank line"}</label>
-                <textarea 
+                <label htmlFor="test-inputs" className="block text-sm font-semibold mb-2">{jsonInput?"One JSON argument array per line":"Separate cases by a blank line"}</label>
+                <textarea id="test-inputs"
                   className="w-full h-48 bg-gray-800 border border-gray-700 rounded p-3 font-mono text-sm focus:outline-none focus:border-purple-500"
                   placeholder={jsonInput?"[[2,7,11,15],9]\n[[3,2,4],6]":"[2,7,11,15]\n9\n\n[3,2,4]\n6"}
                   value={inputs}
@@ -416,9 +417,9 @@ export default function Admin() {
                     <div className="mt-4 space-y-3">
                       {result.cases.map((c: any, i: number) => (
                         <div key={i} className="bg-gray-900 p-3 rounded border border-gray-700 text-xs font-mono">
-                          <div className="text-gray-500 mb-1">Input:</div>
+                          <div className="text-gray-400 mb-1">Input:</div>
                           <div className="mb-2 whitespace-pre-wrap">{c.input}</div>
-                          <div className="text-gray-500 mb-1">Generated Output:</div>
+                          <div className="text-gray-400 mb-1">Generated Output:</div>
                           <div className="text-purple-400 whitespace-pre-wrap">{c.generated_output}</div>
                         </div>
                       ))}
@@ -432,7 +433,7 @@ export default function Admin() {
               <div className={hasCustomChecker ? "h-1/2 flex flex-col border-b border-gray-800" : "flex-1 flex flex-col"}>
                 <div className="bg-gray-800 px-4 py-2 flex items-center justify-between border-b border-gray-700">
                   <span className="font-semibold text-gray-300">Reference Solution</span>
-                  <select 
+                  <select aria-label="Reference solution language"
                     value={language}
                     onChange={e => setLanguage(e.target.value)}
                     className="bg-gray-700 text-gray-200 border-none rounded px-2 py-1 text-sm focus:outline-none"

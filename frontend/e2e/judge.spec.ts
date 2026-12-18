@@ -182,6 +182,8 @@ test("rated contests hide the problem beforehand and turn off assistance", async
 
 test("an expired session returns to the sign-in page", async ({ page }) => {
   await signIn(page);
+  // Let the post-sign-in navigation finish, or the next goto can be aborted by it.
+  await expect(page.getByText("Pair sum").first()).toBeVisible();
   await page.evaluate(() => localStorage.setItem("token", "expired.invalid.token"));
   await page.goto("/");
   await expect(page).toHaveURL(/\/login\?expired=1/);

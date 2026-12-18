@@ -55,7 +55,7 @@ export default function Leaderboard() {
             <tbody className="divide-y divide-gray-700">
               {leaderboard.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-6 py-8 text-center text-gray-500">
+                  <td colSpan={4} className="px-6 py-8 text-center text-gray-400">
                     Solve a problem to take the first spot on the leaderboard.
                   </td>
                 </tr>
@@ -63,7 +63,7 @@ export default function Leaderboard() {
                 leaderboard.map((entry) => (
                   <tr key={entry.username} className="hover:bg-gray-750 transition-colors">
                     <td className="px-6 py-4">
-                      <span className={`font-bold ${entry.rank === 1 ? 'text-yellow-400' : entry.rank === 2 ? 'text-gray-300' : entry.rank === 3 ? 'text-orange-400' : 'text-gray-500'}`}>
+                      <span className={`font-bold ${entry.rank === 1 ? 'text-yellow-400' : entry.rank === 2 ? 'text-gray-300' : entry.rank === 3 ? 'text-orange-400' : 'text-gray-400'}`}>
                         #{entry.rank}
                       </span>
                     </td>

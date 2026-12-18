@@ -74,7 +74,7 @@ export default function Profile() {
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="flex items-center justify-center h-full text-gray-500 italic">
+            <div className="flex items-center justify-center h-full text-gray-400 italic">
               Solve some problems to generate your skill radar!
             </div>
           )}
@@ -119,7 +119,7 @@ export default function Profile() {
             </table>
           </div>
         ) : (
-          <div className="text-gray-500 italic p-4 text-center border border-dashed border-gray-700 rounded">
+          <div className="text-gray-400 italic p-4 text-center border border-dashed border-gray-700 rounded">
             No submissions yet. Go solve some problems!
           </div>
         )}
