@@ -17,6 +17,8 @@ async function signIn(page: Page, who = PLAYER) {
 // widget with its own accessibility mode, so it is left out of the scan.
 async function expectAccessible(page: Page, where: string) {
   await page.waitForLoadState("networkidle");
+  // Buttons fade between colours; scanning mid-fade measures a blend that no one reads.
+  await page.waitForFunction(() => document.getAnimations().every(a => !(a instanceof CSSTransition) || a.playState !== "running"));
   const { violations } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .exclude(".monaco-editor")

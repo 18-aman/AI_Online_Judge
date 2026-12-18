@@ -1,6 +1,7 @@
 :root{color-scheme:dark;--ink:#f3f4fb;--sub:#a4abc1;--base:#0d0f18;--card:#161a28;--line:#292e40;--sun:#ffbf69;--mint:#5adbb0;--violet:#b9a0ff}
 body .shell{background:var(--base);color:var(--ink);font-family:Inter,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .shell :is(button,a,select){transition:background-color .16s,color .16s,border-color .16s,box-shadow .16s}
+@media (prefers-reduced-motion:reduce){.shell :is(button,a,select){transition:none}}
 .shell :is(button,select):enabled{cursor:pointer}
 .shell :is(button,a,select):focus-visible{outline:2px solid var(--sun);outline-offset:3px}
 .shell button:disabled{cursor:default;opacity:.54}
