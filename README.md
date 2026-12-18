@@ -29,7 +29,7 @@ The launcher creates private credentials in `deploy/.env.local`. Keep this file 
 
 ### Interview practice
 
-Open a practice problem, select Interview and choose 15, 30, 45 or 60 minutes. Write your plan, submit a solution and return to the panel for a follow-up question and feedback. A round is in memory for the current page. The timer allows overtime. The panel separates what the judge measured (verdict and tests passed) from feedback on your reasoning. Offline, the follow-up and feedback are fixed practice prompts chosen from the verdict: your written answer is not graded. With AI enabled, reasoning feedback is labelled as an estimate, never as test evidence. To enable AI, set `GROQ_API_KEY` in `backend/.env` and restart the launcher. A nonempty key in `deploy/.env.local` takes priority, followed by the process environment. Checking the interview AI option sends the problem title, verdict, code excerpt and responses to Groq. The separate Coach tools also use Groq and send the problem statement, limits, your code and, for hints, reviews and debugging, your latest practice verdict. Hidden tests are excluded. When the coach is not configured, the provider fails, or it returns an empty answer, the editor shows "Coach unavailable" instead of a hint; answers cut short by the length limit say so.
+Open a practice problem, select Interview and choose 15, 30, 45 or 60 minutes. Write your plan, submit a solution and return to the panel for a follow-up question and feedback. A round is saved on the server as you type: reloading the page or coming back later restores the plan, timer, question, answer and feedback. Starting a new round closes the earlier one for that problem. The timer allows overtime. The panel separates what the judge measured (verdict and tests passed) from feedback on your reasoning. Offline, the follow-up and feedback are fixed practice prompts chosen from the verdict: your written answer is not graded. With AI enabled, reasoning feedback is labelled as an estimate, never as test evidence. To enable AI, set `GROQ_API_KEY` in `backend/.env` and restart the launcher. A nonempty key in `deploy/.env.local` takes priority, followed by the process environment. Checking the interview AI option sends the problem title, verdict, code excerpt and responses to Groq. The separate Coach tools also use Groq and send the problem statement, limits, your code and, for hints, reviews and debugging, your latest practice verdict. Hidden tests are excluded. When the coach is not configured, the provider fails, or it returns an empty answer, the editor shows "Coach unavailable" instead of a hint; answers cut short by the length limit say so.
 
 ### Deployment checks
 
@@ -116,9 +116,13 @@ python -m unittest -v
 
 The runner requires a local Docker daemon with access to the temporary directory. Each test runs separately. Compilation uses a 20-second, 512 MiB budget. Each output stream is limited to 64 KiB. Checker modules must define `check(input_data, user_output)` returning a boolean. Keep execution hosts isolated from sensitive workloads. This local configuration still needs deployment-level quotas and monitoring before public use.
 
+### Known dependency advisory
+
+`npm audit` reports dompurify advisories GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j through monaco-editor 0.58.0, the latest release. Both concern dompurify's `SAFE_FOR_TEMPLATES` option. Monaco bundles its own copy of dompurify inside its build, which the site serves from `/monaco/vs`, and never enables that option, so the advisories do not apply here. An npm `overrides` entry would only silence the report, because the served files would not change. Upgrade Monaco when a release ships dompurify 3.5 or later; `npm audit fix --force` would instead downgrade Monaco to 0.53.
+
 ### Browser tests
 
-Playwright drives Chromium through the main flows: sign-in, running examples, submitting right and wrong answers, drafts surviving a reload, a practice contest from entry to final standings, a rated contest hiding its problem and turning off assistance, an expired session returning to sign-in, and admin-only access. The tests start `backend/e2e_stack.py`, which uses its own disposable PostgreSQL and Redis containers (label `online-judge-e2e`), a worker and the built site on port 18182, so they never touch your database. Docker images `postgres:15`, `redis:7` and `python:3.13-slim` must be available.
+Playwright drives Chromium through the main flows: sign-in, running examples, submitting right and wrong answers, drafts surviving a reload, a practice contest from entry to final standings, a rated contest hiding its problem and turning off assistance, an expired session returning to sign-in, admin-only access, live contest standings and an interview round surviving a reload. `e2e/a11y.spec.ts` scans every page, problem panel and admin tab with axe-core and fails on serious or critical WCAG 2.1 A/AA violations; it leaves out Monaco, which has its own accessibility mode. It also signs in and opens a problem using only the keyboard, and checks that the catalog and problem page fit a 375-pixel-wide screen. The tests start `backend/e2e_stack.py`, which uses its own disposable PostgreSQL and Redis containers (label `online-judge-e2e`), a worker and the built site on port 18182, so they never touch your database. Docker images `postgres:15`, `redis:7` and `python:3.13-slim` must be available.
 
 ```powershell
 Set-Location frontend
@@ -159,6 +163,18 @@ The editor's **Insights** tab shows how many players tried and solved a problem,
 The default ranker (`topic-baseline-v1`, in `backend/app/services/recommender.py`) estimates the chance a player solves each unsolved problem. It combines the share of players who solve that problem with the player's own record on its topics, counted per problem so that retries do not dominate. It then picks the three problems closest to a 65% chance. A topic counts as weak only if the player has an unfinished problem in it and solves fewer than half the problems they try in it. Estimates are used for ranking only. They are not shown as percentages because they are not calibrated.
 
 Each recommendation shown is logged once per player, problem and day in `recommendation_events`, and opening it records the open. To evaluate, run `python evaluate_recommender.py [--json FILE]` from `backend/` with the database settings in the environment. It only reads. Each player's first attempt at a problem becomes one example, labelled by whether it was solved within three attempts and seven days. Features use only submissions made before that attempt. The newest 30% are held out. The script compares a base rate, the baseline and a freshly trained XGBoost by Brier score and AUC, for everyone and for new players (fewer than five problems tried). It also reports opens, attempts and solves per algorithm. XGBoost (`RECOMMENDER=xgboost`, using `recommendation_model.json`) is recommended only with at least 200 held-out examples and a lower Brier score for both groups. Until then, keep the baseline.
+
+### Grading coach hints
+
+`backend/hint_cases.json` holds curated hint requests: a problem package, a hint level, the player's code and verdict, and what a good hint must or must not do. `backend/evaluate_hints.py` grades each answer with mechanical checks:
+
+- **leak:** the hint quotes the reference solution or contains a code block.
+- **length:** the hint runs longer than 80 words.
+- **too early:** a level 1 hint names the technique the case forbids.
+- **missing:** a level 2 hint mentions none of the expected techniques.
+- **unnoticed:** the code is correct and the hint neither says so nor suggests submitting.
+
+Run `python evaluate_hints.py --live --out hints.jsonl` from `backend/` to ask the configured coach. This needs `GROQ_API_KEY` and sends each case's statement and code to Groq. Later, `python evaluate_hints.py --answers hints.jsonl` re-grades the saved answers without calling the provider. Run it before and after changing a prompt or model, and compare the pass counts per level. The checks set a minimum standard, not a measure of helpfulness, so read the saved answers too. The unit tests cover the grader offline and never call the provider.
 
 ### Similarity review (admins)
 
