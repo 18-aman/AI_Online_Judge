@@ -19,6 +19,24 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(result["status"], "Runner version changed")
         execute.assert_not_called()
 
+    @patch("app.services.judge.docker.from_env")
+    @patch("app.services.judge._execute")
+    def test_missing_historical_image_stops_replay(self, execute, client):
+        import docker
+        from app.services.judge import engine_version
+        from app.services.generator import generate_executable_wrapper
+        from app.languages import LANGUAGES
+        import hashlib, json
+        runtime = LANGUAGES["python"]
+        pin = {"engine": engine_version(), "image": "sha256:removed",
+               "wrapper": hashlib.sha256(generate_executable_wrapper(None, "python", "print(1)").encode()).hexdigest(),
+               "runtime": hashlib.sha256(json.dumps(runtime, sort_keys=True).encode()).hexdigest()}
+        client.return_value.images.get.side_effect = docker.errors.ImageNotFound("gone")
+        result = run_code_in_docker("python", "print(1)", [sample()], 1, provenance=pin)
+        self.assertEqual(result["status"], "Runner image unavailable")
+        client.return_value.images.get.assert_called_with("sha256:removed")
+        execute.assert_not_called()
+
     def test_empty_suite(self):
         self.assertEqual(run_code_in_docker("python", "", [], 1)["status"], "Error")
 

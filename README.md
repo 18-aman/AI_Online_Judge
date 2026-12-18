@@ -189,6 +189,25 @@ Run and Submit reuse successful builds for the same account, generated source, r
 
 To exercise simultaneous submissions with temporary services, run `python check_stack.py --languages cpp` from the backend directory with the virtual environment active. It checks that two distinct submissions enter the worker together, share one build and receive independent verdicts.
 
+### Measuring before optimizing
+
+`python benchmark.py` (from `backend/`, virtual environment active) measures judging and contest costs on disposable containers labelled `online-judge-bench=1`. It never touches the project database. It reports container start-up, the cost of each extra test case, one C++ compile, and the time to compute provisional standings, finalize, read final standings and ratings, and apply a correction that replays every later rated contest. Options: `--players`, `--contests`, `--attempts`, `--skip-docker`, `--json FILE`.
+
+Sample results from a Windows laptop running Docker Desktop: 300 players, 20 rated contests, about 29,000 submissions.
+
+| Measurement | Median |
+| --- | --- |
+| Start one runner container | 680 ms |
+| Each extra test case (Python) | 620 ms |
+| Python submission, 10 test cases | 6.3 s |
+| C++ compile | 1.2 s |
+| Provisional standings | 42 ms |
+| Finalize one rated contest | 270 ms (210 ms first, 405 ms twentieth) |
+| Final standings / ratings table | 8 ms / 13 ms |
+| Correction replaying 20 rated contests | 4.8 s |
+
+Container start-up accounts for nearly all of each test case's cost, because every case runs in a fresh container. Contest and rating queries are small by comparison.
+
 ### Problem versions and rejudging
 
 Submit saves the problem revision in the same transaction as the submission. Revisions contain the statement, difficulty, signature, limits, checker, comparison policy and ordered cases including visibility. Identical consecutive snapshots share a revision. Existing problems get their first version on the next edit or submission. History labels older submissions as Legacy. Run previews use the live problem.
